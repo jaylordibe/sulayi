@@ -694,9 +694,11 @@ func (c *Config) Validate() error {
 		problems = append(problems, fmt.Sprintf(
 			"assessment.profile %q is not one of safe, standard, aggressive", c.Assessment.Profile))
 	} else if profile == model.ProfileAggressive && !c.Target.Disposable {
-		problems = append(problems, "assessment.profile is aggressive but target.disposable is not true; "+
-			"aggressive testing can change or destroy any data the target holds, so the target must be "+
-			"declared an isolated, disposable environment")
+		problems = append(problems, "assessment.profile is aggressive but the target is not declared "+
+			"disposable; aggressive testing can change or destroy any data the target holds, so the target "+
+			"must be declared an isolated, disposable environment with target.disposable: true in "+
+			"sulayi.yaml, which covers only the target.baseURL written there, not a different URL given "+
+			"on the command line")
 	}
 	if profile == model.ProfileAggressive {
 		// Every origin aggressive testing may reach is named exactly. A wildcard

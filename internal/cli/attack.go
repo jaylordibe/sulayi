@@ -176,6 +176,7 @@ func resolveConfig(configPath string, args []string) (config.Config, error) {
 		cfg = loaded
 	}
 
+	declared := withScheme(cfg.Target.BaseURL)
 	if len(args) == 1 {
 		cfg.Target.BaseURL = args[0]
 	}
@@ -184,8 +185,13 @@ func resolveConfig(configPath string, args []string) (config.Config, error) {
 			"no target given.\n\n  Try:  sulayi attack http://localhost:3000\n"+
 				"  Or:   sulayi init    (to create a sulayi.yaml)")
 	}
-	if !strings.Contains(cfg.Target.BaseURL, "://") {
-		cfg.Target.BaseURL = "http://" + cfg.Target.BaseURL
+	cfg.Target.BaseURL = withScheme(cfg.Target.BaseURL)
+	// target.disposable declares the target the file names disposable, not
+	// whatever URL is typed next to it: a configuration for a staging copy must
+	// not make a production URL on the command line eligible for aggressive
+	// testing.
+	if cfg.Target.Disposable && !sameOrigin(declared, cfg.Target.BaseURL) {
+		cfg.Target.Disposable = false
 	}
 	// The URL the operator typed is the authorization they granted, so a loopback
 	// target enables private addressing. A configuration file that already said
@@ -194,6 +200,22 @@ func resolveConfig(configPath string, args []string) (config.Config, error) {
 		cfg.Scope.AllowPrivateAddresses = true
 	}
 	return cfg, nil
+}
+
+// withScheme defaults a target given without a scheme to http.
+func withScheme(raw string) string {
+	if raw != "" && !strings.Contains(raw, "://") {
+		return "http://" + raw
+	}
+	return raw
+}
+
+// sameOrigin reports whether two URLs have the same origin. A URL whose origin
+// cannot be established matches nothing.
+func sameOrigin(a, b string) bool {
+	oa, errA := scope.ParseOrigin(a)
+	ob, errB := scope.ParseOrigin(b)
+	return errA == nil && errB == nil && oa == ob
 }
 
 // isLoopbackTarget reports whether the operator typed a loopback address.
@@ -727,7 +749,7 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 	res.OutOfScopeHosts = policy.OutOfScopeHosts()
 	usage := client.Usage()
 	res.Requests, res.RequestLimit, res.CleanupRequests = usage.Used, usage.Limit, usage.CleanupUsed
-	res.StoppedEarly = stoppedEarly(ctx, cfg, usage, res)
+	res.StoppedEarly = stoppedEarly(ctx, cfg, usage, client.Halted(), res)
 
 	if f != nil {
 		verdict, detail := f.verdict(res)
@@ -1008,7 +1030,11 @@ func recordCleanup(cfg config.Config) int {
 
 // stoppedEarly says why an assessment ended before finishing its plan, or ""
 // when it did not.
-func stoppedEarly(ctx context.Context, cfg config.Config, usage httpx.BudgetUsage, res engine.Result) string {
+func stoppedEarly(ctx context.Context, cfg config.Config, usage httpx.BudgetUsage, halted string,
+	res engine.Result) string {
+	if halted != "" {
+		return halted
+	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return fmt.Sprintf("the %d-minute duration limit (assessment.maxDurationMinutes) was reached",

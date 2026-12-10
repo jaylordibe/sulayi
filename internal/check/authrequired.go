@@ -823,6 +823,15 @@ func (c AuthRequired) authenticatedControl(
 		}
 	}
 
+	// The control request repeats the operation as a legitimate caller. For a
+	// method that changes state that is a real write in the user's name, outside
+	// any fixture or restoration, so it is not sent and the finding stays
+	// suspected.
+	if !model.IsSafeMethod(op.Method) {
+		return unusable("the operation uses " + strings.ToUpper(op.Method) + ", and repeating it as a " +
+			"legitimate caller would change data in that user's name, so the response was not " +
+			"compared against what a legitimate caller receives")
+	}
 	if c.Control == nil {
 		return unusable("no identity is configured, so the response could not be compared " +
 			"against what a legitimate caller receives")

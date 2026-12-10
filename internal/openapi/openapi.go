@@ -211,6 +211,13 @@ func Parse(raw []byte, baseURL string, source model.Source) (Result, error) {
 	base := resolveBase(doc.Servers, baseURL, &res)
 
 	for path, methods := range doc.Paths {
+		var shared []parameter
+		if raw, ok := methods["parameters"]; ok {
+			var warns, refs []string
+			shared, warns, refs = decodePathParams(raw, doc.Comps)
+			res.Warnings = append(res.Warnings, warns...)
+			res.ExternalRefs = append(res.ExternalRefs, refs...)
+		}
 		for method, rawOp := range methods {
 			lower := strings.ToLower(method)
 			if !httpMethods[lower] {
@@ -219,6 +226,7 @@ func Parse(raw []byte, baseURL string, source model.Source) (Result, error) {
 			op, warns, refs := decodeOperation(rawOp, doc.Comps)
 			res.Warnings = append(res.Warnings, warns...)
 			res.ExternalRefs = append(res.ExternalRefs, refs...)
+			op.Parameters = withPathParams(op.Parameters, shared)
 
 			security, present := effectiveSecurity(op, doc.Securit, rootSecurityPresent)
 
@@ -354,8 +362,29 @@ func decodeOperation(rawOp any, comps components) (operation, []string, []string
 		_, op.securityPresent = asMap["security"]
 	}
 
-	resolved := make([]parameter, 0, len(op.Parameters))
-	for _, p := range op.Parameters {
+	op.Parameters, warns, refs = resolveParams(op.Parameters, comps)
+	return op, warns, refs
+}
+
+// decodePathParams decodes the parameters a path item declares for all of its
+// operations.
+func decodePathParams(raw any, comps components) ([]parameter, []string, []string) {
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, []string{"a path's parameters could not be decoded"}, nil
+	}
+	var params []parameter
+	if err := json.Unmarshal(encoded, &params); err != nil {
+		return nil, []string{"a path's parameters could not be decoded"}, nil
+	}
+	return resolveParams(params, comps)
+}
+
+// resolveParams resolves local parameter references, refusing external ones.
+func resolveParams(params []parameter, comps components) ([]parameter, []string, []string) {
+	var warns, refs []string
+	resolved := make([]parameter, 0, len(params))
+	for _, p := range params {
 		if p.Ref == "" {
 			resolved = append(resolved, p)
 			continue
@@ -373,8 +402,27 @@ func decodeOperation(rawOp any, comps components) (operation, []string, []string
 		}
 		resolved = append(resolved, target)
 	}
-	op.Parameters = resolved
-	return op, warns, refs
+	return resolved, warns, refs
+}
+
+// withPathParams adds the path item's parameters to an operation's. As
+// OpenAPI specifies, an operation's own definition of a parameter — the same
+// name in the same location — overrides the path item's.
+func withPathParams(own, shared []parameter) []parameter {
+	if len(shared) == 0 {
+		return own
+	}
+	defined := map[string]bool{}
+	for _, p := range own {
+		defined[p.In+"\x00"+p.Name] = true
+	}
+	out := append([]parameter(nil), own...)
+	for _, p := range shared {
+		if !defined[p.In+"\x00"+p.Name] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // resolveLocalParam resolves a "#/components/parameters/Name" pointer.

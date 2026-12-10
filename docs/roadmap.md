@@ -26,6 +26,20 @@ produces reproducible reports.
 
 | **B1** | A headless browser for single-page applications: a locally installed Chrome or Chromium with no network of its own — every request a page makes is sent or refused by Sulayi's client, and a state-changing one is recorded, never sent; observed query parameter names kept from the browser and from recordings ([ADR-0026](adr/0026-headless-browser-with-no-network-of-its-own.md)) | Implemented — negative tests against a real Chrome on every CI platform; [entry 3](evaluation/mvp-measurement.md#entry-3--2026-11-27-commit-ed0c858): no false positive, three more Juice Shop entries reached, but not reproducible (a probe defect, fixed); the next entry measures the fix |
 
+| **P0** | Safe to go deeper: `target.disposable` covers only the configured target; the missing-authentication check never repeats a state-changing request as a legitimate user; a target answering 429/503 is paused for, and a failing target is left alone; path-item OpenAPI parameters apply to their operations ([assessment §2, D1–D4](research/adversarial-assessment.md#2-defects-found-in-what-exists-fix-first)) | Done in v0.3.0 — each defect has a regression test |
+
+The next phases are planned from the [adversarial capability assessment](research/adversarial-assessment.md#5-roadmap),
+which holds each one's design, risks, tests and acceptance criteria. Each starts with its own
+plan and ADR, and ends with a dated measurement entry.
+
+| Phase | What it delivers | Status |
+|---|---|---|
+| **M4** | Measurement entry 4: the browser fix on Juice Shop | Next |
+| **P1a** | Foundations: request bodies and types in the surface model (F1), request synthesis from schemas (F2), one weakness-class catalogue as the source of the report's coverage lists (T1); defects D5–D9, D11, D12; redaction by JSON key | Planned |
+| **P1b** | Authorization depth: cross-account writes and deletes (A1), function-level writes (A2), cross-tenant isolation (A3), mass assignment (A4), injection in request bodies (I1), run comparison and CI baselines (R1) | Planned |
+| **P1c** | Multi-step scenarios (F3); logout invalidation and JWT forgery (A5) | Planned |
+| **P2** | Path traversal, NoSQL and stored XSS; SSRF through a callback listener; uploads; race conditions and business flows; configuration observations; resource consumption; risk ranking; Swagger 2.0 and API versions; a tamper-evident request log | Planned |
+
 ### Acceptance criteria for the phases still ahead
 
 - **S3** — On the reference starters, cross-account tests run with no hand-written

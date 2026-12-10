@@ -154,6 +154,37 @@ func TestPathParamsInferredFromTemplate(t *testing.T) {
 	}
 }
 
+// Parameters a path item declares apply to every operation under it; an
+// operation's own definition of the same parameter overrides it.
+func TestPathItemParametersApplyToEveryOperation(t *testing.T) {
+	res := parse(t, `{"openapi":"3.0.0","info":{"title":"t","version":"1"},
+	  "components":{"parameters":{"Page":{"name":"page","in":"query"}}},
+	  "paths":{"/items":{
+	    "parameters":[{"name":"tenant","in":"header","required":true},{"$ref":"#/components/parameters/Page"}],
+	    "get":{},
+	    "post":{"parameters":[{"name":"tenant","in":"header","required":false}]}}}}`)
+	for _, id := range []string{"GET /items", "POST /items"} {
+		op := opByID(t, res, id)
+		got := map[string]model.Parameter{}
+		for _, p := range op.Parameters {
+			got[p.In+" "+p.Name] = p
+		}
+		if len(op.Parameters) != 2 {
+			t.Errorf("%s parameters = %+v, want tenant and page once each", id, op.Parameters)
+		}
+		if _, ok := got["query page"]; !ok {
+			t.Errorf("%s is missing the path item's referenced parameter page: %+v", id, op.Parameters)
+		}
+		tenant, ok := got["header tenant"]
+		if !ok {
+			t.Fatalf("%s is missing the path item's parameter tenant: %+v", id, op.Parameters)
+		}
+		if want := id == "GET /items"; tenant.Required != want {
+			t.Errorf("%s tenant required = %v, want %v (the operation's own definition wins)", id, tenant.Required, want)
+		}
+	}
+}
+
 // Half-parsing a format we do not properly support would produce a confidently
 // wrong attack surface.
 func TestSwagger2IsRefused(t *testing.T) {

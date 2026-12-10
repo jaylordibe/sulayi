@@ -388,8 +388,9 @@ request itself — never from a check's description of what it is about to send.
 | `standard` (default) | also state-changing requests, but only the exact requests bound from fixtures declared `disposable`, changing only their configured fields, never `DELETE` |
 | `aggressive` | state-changing and destructive tests against any in-scope target |
 
-**`aggressive` needs three things:** `target.disposable: true` in `sulayi.yaml`, typing the
-target's exact origin at the prompt (`--yes` replaces only the prompt where there is no
+**`aggressive` needs three things:** `target.disposable: true` in `sulayi.yaml`, which covers
+only the `target.baseURL` written there and never a different URL given on the command line;
+typing the target's exact origin at the prompt (`--yes` replaces only the prompt where there is no
 terminal), and scope entries that each name one exact origin.
 
 | Control | |
@@ -397,6 +398,7 @@ terminal), and scope entries that each name one exact origin.
 | Scope | An allowlist checked on the URL before any DNS lookup and on every resolved address at dial time. Redirects are never followed. Cloud metadata addresses are always denied. |
 | Credentials | Sent only to the identity's own target origin, never to another in-scope host. |
 | Limits | `assessment.maxRequests` (default 1,000) and `assessment.maxDurationMinutes` (default 30). |
+| Target health | A 429 or 503 pauses every request to that origin for its `Retry-After` (at most 60 seconds), or for a backoff that doubles from one second. When half of an origin's last responses (at least 20, at most 50) are server errors or connection failures, nothing more is sent to it except fixture restoration, and the run stops as aborted (exit 4), saying why. |
 | Interrupts | Ctrl-C stops the run and kills child processes; once the assessment has started, it still writes its report. A second Ctrl-C exits at once. |
 | Restoration | After a write, restoring the fixture runs on its own bounded budget, outside the time limit. A restoration that fails or cannot be verified is reported as **CLEANUP INCOMPLETE**. It is attempted, never guaranteed. |
 | Audit | Every request — sent, refused or failed — is a redacted line in `requests.jsonl`. |

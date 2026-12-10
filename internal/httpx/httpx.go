@@ -36,6 +36,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -125,6 +126,9 @@ type Client struct {
 	auditSeq    atomic.Int64
 	auditBroken atomic.Bool
 	closed      atomic.Bool
+
+	healthMu sync.Mutex
+	health   map[string]*health
 }
 
 // AuditRecord is what the request log learns about one Do call. Every string in
@@ -679,14 +683,26 @@ func (c *Client) do(ctx context.Context, r Request, raw *rawResponse) (model.Exc
 		return model.Exchange{Request: captured, Err: c.red.Error(err)}, err
 	}
 
+	// A target that is failing is left alone. Restoring a fixture is still
+	// attempted: leaving data modified is worse than one more request.
+	h := c.healthOf(r.URL)
+	if reason := h.haltedReason(); reason != "" && !isCleanup(ctx) {
+		err := &ErrNotSent{Err: errors.New("the target " + reason)}
+		return model.Exchange{Request: captured, Err: c.red.Error(err)}, err
+	}
+
 	// The budget is taken before pacing, so a spent budget refuses at once
 	// rather than after waiting for a slot it would not use.
 	if err := c.budget.take(isCleanup(ctx)); err != nil {
 		return model.Exchange{Request: captured, Err: c.red.Error(err)}, err
 	}
 
-	// Pace, so the limit covers every request the assessment makes rather than
-	// every check.
+	// Wait out a pause the target asked for (429 or 503), then pace, so the
+	// limit covers every request the assessment makes rather than every check.
+	if err := h.wait(ctx); err != nil {
+		err = &ErrNotSent{Err: err}
+		return model.Exchange{Request: captured, Err: c.red.Error(err)}, err
+	}
 	if err := c.limiter.wait(ctx); err != nil {
 		err = &ErrNotSent{Err: err}
 		return model.Exchange{Request: captured, Err: c.red.Error(err)}, err
@@ -708,9 +724,14 @@ func (c *Client) do(ctx context.Context, r Request, raw *rawResponse) (model.Exc
 	start := c.now()
 	resp, err := c.hc.Do(req)
 	if err != nil {
+		// A cancelled run is not the target failing.
+		if ctx.Err() == nil {
+			h.observe(nil)
+		}
 		return model.Exchange{Request: captured, Err: c.red.Error(err)}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	h.observe(resp)
 
 	limit := c.opts.MaxBodyBytes
 	if r.relay {

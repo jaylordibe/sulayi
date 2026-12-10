@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -681,17 +682,17 @@ func TestStoppedEarlyNamesTheReason(t *testing.T) {
 	expired, cancel := context.WithTimeout(context.Background(), 0)
 	defer cancel()
 	<-expired.Done()
-	if got := stoppedEarly(expired, cfg, httpx.BudgetUsage{}, engine.Result{}); !strings.Contains(got, "maxDurationMinutes") {
+	if got := stoppedEarly(expired, cfg, httpx.BudgetUsage{}, "", engine.Result{}); !strings.Contains(got, "maxDurationMinutes") {
 		t.Errorf("deadline: %q", got)
 	}
 	interrupted, stop := context.WithCancel(context.Background())
 	stop()
-	if got := stoppedEarly(interrupted, cfg, httpx.BudgetUsage{}, engine.Result{}); !strings.Contains(got, "interrupted") {
+	if got := stoppedEarly(interrupted, cfg, httpx.BudgetUsage{}, "", engine.Result{}); !strings.Contains(got, "interrupted") {
 		t.Errorf("interrupt: %q", got)
 	}
 	// Using exactly the budget and finishing is not stopping early.
 	full := httpx.BudgetUsage{Limit: 5, Used: 5}
-	if got := stoppedEarly(context.Background(), cfg, full, engine.Result{}); got != "" {
+	if got := stoppedEarly(context.Background(), cfg, full, "", engine.Result{}); got != "" {
 		t.Errorf("a run that finished within its budget was reported as stopped: %q", got)
 	}
 }
@@ -862,6 +863,136 @@ func TestAggressiveProfileIsRefusedUnlessFullyAuthorized(t *testing.T) {
 				t.Errorf("the target received %d request(s) before aggressive testing was authorized", n)
 			}
 		})
+	}
+}
+
+// target.disposable declares the target the configuration names disposable.
+// A different URL typed on the command line is not covered by it, so a
+// configuration written for a staging copy cannot authorize aggressive testing
+// of whatever URL is passed next to it, even with --yes.
+func TestDisposableCoversOnlyTheConfiguredTarget(t *testing.T) {
+	staging, stagingHits := aggressiveTarget(t)
+	other, otherHits := aggressiveTarget(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeAggressiveConfig(t, dir, staging.URL, true, "")
+	answerPrompt(t, "", false)
+
+	code, _, errOut := run(t, "attack", other.URL, "--yes")
+	if code != ExitUsage {
+		t.Fatalf("exit = %d, want %d: another URL was accepted for aggressive testing\nstderr: %s",
+			code, ExitUsage, errOut)
+	}
+	if !strings.Contains(errOut, "not a different URL given on the command line") {
+		t.Errorf("stderr does not explain the refusal:\n%s", errOut)
+	}
+	if n := otherHits.Load() + stagingHits.Load(); n != 0 {
+		t.Errorf("%d request(s) were sent before aggressive testing was authorized", n)
+	}
+
+	// The configured target, typed on the command line, is still covered.
+	code, _, errOut = run(t, "attack", staging.URL+"/", "--yes")
+	if code == ExitUsage {
+		t.Fatalf("the configured target was refused when typed on the command line:\n%s", errOut)
+	}
+}
+
+// Under the aggressive profile the missing-authentication check sends a
+// state-changing operation anonymously, which is the test. It never repeats it
+// as a legitimate user to confirm: that would be a real write in that user's
+// name, outside any fixture or restoration. The finding stays suspected.
+func TestAuthenticationCheckNeverWritesAsALegitimateUser(t *testing.T) {
+	const secret = "sulayi-control-secret-token"
+	var signedInWrites atomic.Int64
+	spec := `{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{
+	  "/api/me":{"get":{"security":[{"bearer":[]}]}},
+	  "/api/items":{"delete":{"security":[{"bearer":[]}]}}}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Header.Get("Authorization") == "Bearer "+secret {
+			signedInWrites.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/me" && r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthenticated"}`))
+			return
+		}
+		if r.URL.Path != "/api/items" && r.URL.Path != "/api/me" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+			return
+		}
+		// DELETE /api/items is missing its authentication check.
+		_, _ = w.Write([]byte(`{"deleted":true}`))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile(filepath.Join(dir, "openapi.json"), []byte(spec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeAggressiveConfig(t, dir, srv.URL, true,
+		"discovery:\n  probeWellKnownPaths: false\n  crawl: {enabled: false}\n"+
+			"identities:\n  - id: alice\n    authentication:\n      type: bearer\n"+
+			"      credential:\n        env: SULAYI_CONTROL_TOKEN\n"+
+			"    liveness:\n      method: GET\n      path: /api/me\n      expectStatus: [200]\n")
+	t.Setenv("SULAYI_CONTROL_TOKEN", secret)
+	answerPrompt(t, "", false)
+
+	_, out, errOut := run(t, "attack", "--spec", "openapi.json", "--yes")
+	if n := signedInWrites.Load(); n != 0 {
+		t.Errorf("%d state-changing request(s) were sent as the legitimate user\n%s\n%s", n, out, errOut)
+	}
+	findings, _ := latestReport(t)["findings"].([]any)
+	var found bool
+	for _, f := range findings {
+		m, _ := f.(map[string]any)
+		if m["operationId"] == "DELETE /api/items" {
+			found = true
+			if m["state"] != "suspected" {
+				t.Errorf("finding state = %v, want suspected without a control request", m["state"])
+			}
+		}
+	}
+	if !found {
+		t.Errorf("the unauthenticated DELETE was not reported\n%s\n%s", out, errOut)
+	}
+}
+
+// A target that starts failing is left alone, and the run says so and exits
+// as aborted rather than reporting a result for work it could not do.
+func TestARunStopsWhenTheTargetIsFailing(t *testing.T) {
+	var paths []string
+	for i := 0; i < 30; i++ {
+		paths = append(paths, fmt.Sprintf(`"/api/r%d":{"get":{"security":[{"bearer":[]}]}}`, i))
+	}
+	spec := `{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{` + strings.Join(paths, ",") + `}}`
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile(filepath.Join(dir, "openapi.json"), []byte(spec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+		"discovery:\n  probeWellKnownPaths: false\n  crawl: {enabled: false}\n"
+	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errOut := run(t, "attack", "--spec", "openapi.json")
+	if code != ExitAborted {
+		t.Errorf("exit = %d, want %d (aborted)\n%s\n%s", code, ExitAborted, out, errOut)
+	}
+	if !strings.Contains(errOut, "was failing") {
+		t.Errorf("stderr does not say the target was failing:\n%s", errOut)
+	}
+	if n := hits.Load(); n > 25 {
+		t.Errorf("the failing target received %d requests", n)
 	}
 }
 
