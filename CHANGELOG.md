@@ -8,6 +8,13 @@ consumer can detect a change rather than misparse.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A specification larger than 1 MiB fetched by URL is read whole.** It was cut at the
+  evidence limit and reported as malformed. A specification found at a well-known path or
+  named by `discovery.openapiURL` now has the same 16 MiB limit as one read from a file, and
+  one past it is refused for its size.
+
 ## [0.2.0] — 2026-12-10
 
 Adds a headless browser for single-page applications. Release notes written for users are

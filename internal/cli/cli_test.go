@@ -19,6 +19,7 @@ import (
 	"github.com/jaylordibe/sulayi/internal/config"
 	"github.com/jaylordibe/sulayi/internal/engine"
 	"github.com/jaylordibe/sulayi/internal/httpx"
+	"github.com/jaylordibe/sulayi/internal/openapi"
 	"github.com/jaylordibe/sulayi/internal/store"
 )
 
@@ -1342,6 +1343,69 @@ func TestUnreachableTargetAborts(t *testing.T) {
 // a well-known specification path answers 200 with HTML. That is an absence:
 // the run goes on with the recording the operator supplied. A non-HTML body
 // that fails to parse is still a malformed document and stops the run.
+// A specification is read whole, up to the limit for a specification file: a
+// valid document larger than the evidence limit is parsed, not cut and reported
+// as malformed, and one past the limit is refused for its size.
+func TestALargeSpecificationAtAWellKnownPathIsReadWhole(t *testing.T) {
+	if httpx.MaxRelayBodyBytes != openapi.MaxDocumentBytes {
+		t.Fatalf("a specification read by URL is bounded by %d bytes, one read from a file by %d",
+			httpx.MaxRelayBodyBytes, openapi.MaxDocumentBytes)
+	}
+	doc := func(size int) string {
+		return `{"openapi":"3.0.3","info":{"title":"t","version":"1","description":"` +
+			strings.Repeat("x", size) +
+			`"},"paths":{"/api/items":{"get":{"security":[{"bearer":[]}]}}}}`
+	}
+	for _, tc := range []struct {
+		name, body string
+		wantError  string
+	}{
+		{"over the evidence limit", doc(httpx.DefaultMaxBodyBytes + httpx.DefaultMaxBodyBytes/2), ""},
+		{"over the specification limit", doc(openapi.MaxDocumentBytes), "exceeds the 16 MiB limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var assessed atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/items" {
+					assessed.Store(true)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`[]`))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			t.Chdir(dir)
+			cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+				"scope:\n  allowPrivateAddresses: true\n" +
+				"discovery:\n  crawl: {enabled: false}\n" +
+				"access:\n  protected: [\"/api/**\"]\n"
+			if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, out, errOut := run(t, "attack")
+			if strings.Contains(errOut, "could not be parsed") {
+				t.Fatalf("a valid document was reported as malformed\n%s\n%s", out, errOut)
+			}
+			if tc.wantError != "" {
+				if !strings.Contains(errOut, tc.wantError) {
+					t.Fatalf("want %q\n%s\n%s", tc.wantError, out, errOut)
+				}
+				return
+			}
+			surface, _ := latestReport(t)["surface"].(map[string]any)
+			if got, _ := surface["specDerived"].(bool); !got {
+				t.Errorf("specDerived = false, want true\n%s\n%s", out, errOut)
+			}
+			if !assessed.Load() {
+				t.Errorf("the specification's route was not assessed\n%s\n%s", out, errOut)
+			}
+		})
+	}
+}
+
 func TestSinglePageFallbackAtAWellKnownPathIsAnAbsence(t *testing.T) {
 	for _, tc := range []struct {
 		name, contentType, body string

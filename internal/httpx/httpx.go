@@ -459,9 +459,11 @@ func (c *Client) Authenticate(ctx context.Context, r Request) (AuthResponse, err
 		Truncated: raw.Truncated}, nil
 }
 
-// MaxRelayBodyBytes bounds one response relayed to the browser. A browser
-// loads whole script bundles, which the evidence limit would cut, and a cut
-// bundle is a broken page; past this a response is refused, not truncated.
+// MaxRelayBodyBytes bounds one response relayed to the browser, or one
+// specification read whole. A browser loads whole script bundles, which the
+// evidence limit would cut, and a cut bundle is a broken page — as a cut
+// specification is a malformed one; past this a response is refused, not
+// truncated. It equals openapi.MaxDocumentBytes.
 const MaxRelayBodyBytes = 16 << 20
 
 // ErrRelayTooLarge reports a response that was sent and answered, and was over
@@ -481,7 +483,8 @@ type RelayResponse struct {
 	Body   []byte
 }
 
-// Relay sends a request a browser page made, on the page's behalf.
+// Relay sends a request a browser page made, on the page's behalf. It also
+// reads a specification by URL, which is likewise read whole and never evidence.
 //
 // It passes every gate Do does — origin binding, the safety guard, scope, the
 // budget, pacing, redirect refusal and the request log — and adds one: it

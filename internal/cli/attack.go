@@ -787,6 +787,12 @@ func discover(ctx context.Context, cfg config.Config, client *httpx.Client, now 
 		for _, p := range openapi.WellKnownPaths() {
 			candidate := base + p
 			data, contentType, err := fetchSpec(ctx, client, candidate)
+			var tooLarge *specTooLargeError
+			if errors.As(err, &tooLarge) {
+				// A document is there; it cannot be used, and nothing else found
+				// would stand in for it.
+				return engine.Surface{}, fmt.Errorf("%s: %v", p, tooLarge)
+			}
 			var status *specStatusError
 			if err == nil || errors.As(err, &status) {
 				responded = true
@@ -881,22 +887,36 @@ func discover(ctx context.Context, cfg config.Config, client *httpx.Client, now 
 }
 
 // fetchSpec returns the document's body and the Content-Type it was served with.
+//
+// It reads through Relay, not Do: a specification is read whole, as served, and
+// is never evidence. Do's evidence limit would cut a large document, and a cut
+// document parses as a malformed one. Relay's limit equals
+// openapi.MaxDocumentBytes, the limit for a specification read from a file.
 func fetchSpec(ctx context.Context, client *httpx.Client, rawURL string) ([]byte, string, error) {
-	ex, err := client.Do(ctx, httpx.Request{
+	resp, err := client.Relay(ctx, httpx.Request{
 		Method: "GET",
 		URL:    rawURL,
 		Header: map[string][]string{"Accept": {"application/json, application/yaml, */*"}},
 	})
 	if err != nil {
+		var tooLarge *httpx.ErrRelayTooLarge
+		if errors.As(err, &tooLarge) {
+			return nil, "", &specTooLargeError{limit: tooLarge.Limit}
+		}
 		return nil, "", fmt.Errorf("cannot fetch specification: %w", err)
 	}
-	if ex.Response == nil {
-		return nil, "", errors.New("the specification request got no response")
+	if resp.Status < 200 || resp.Status > 299 {
+		return nil, "", &specStatusError{status: resp.Status}
 	}
-	if ex.Response.Status < 200 || ex.Response.Status > 299 {
-		return nil, "", &specStatusError{status: ex.Response.Status}
-	}
-	return ex.Response.Body, ex.Response.HeaderValue("Content-Type"), nil
+	return resp.Body, resp.Header.Get("Content-Type"), nil
+}
+
+// specTooLargeError is a specification the target served whole, over the size
+// a specification may have: it responded, and its document cannot be used.
+type specTooLargeError struct{ limit int64 }
+
+func (e *specTooLargeError) Error() string {
+	return fmt.Sprintf("the specification exceeds the %d MiB limit", e.limit>>20)
 }
 
 // specStatusError is a specification request the target answered with a
