@@ -49,6 +49,13 @@ helps but is not required.
 go install github.com/jaylordibe/sulayi/cmd/sulayi@latest
 ```
 
+This puts the binary in `$(go env GOPATH)/bin`, usually `~/go/bin`. If your shell then says
+`command not found: sulayi`, add that directory to your `PATH`:
+
+```bash
+export PATH="$PATH:$(go env GOPATH)/bin"
+```
+
 Start your application, then:
 
 ```bash
