@@ -452,7 +452,7 @@ it did not test.
 
 ## Status
 
-Sulayi is pre-1.0; the latest release is [v0.2.0](docs/releases/v0.2.0.md). Output schemas may change.
+Sulayi is pre-1.0; the latest release is [v0.2.1](docs/releases/v0.2.1.md). Output schemas may change.
 
 - **Evidence so far:** paired vulnerable and secure fixtures in the evaluation harness, two
   reference applications assessed in a weekly CI workflow, and a measurement against

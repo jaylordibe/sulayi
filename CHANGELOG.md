@@ -8,6 +8,10 @@ consumer can detect a change rather than misparse.
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-11
+
+Release notes written for users are in [docs/releases/v0.2.1.md](docs/releases/v0.2.1.md).
+
 ### Fixed
 
 - **A specification larger than 1 MiB fetched by URL is read whole.** It was cut at the
