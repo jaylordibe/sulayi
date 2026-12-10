@@ -29,7 +29,7 @@ This should be one new file plus one fixture, and nothing else.
 
 1. Add `internal/check/yourcheck.go` implementing the `engine.Check` contract:
    `Metadata`, `RequiredProfile`, `Applicable`, `Run`.
-2. Register it in `internal/cli/scan.go`.
+2. Register it in `internal/cli/attack.go`.
 3. Declare the weakness classes it covers in `assessedClasses` in
    `internal/engine/engine.go`, so `classesNotAssessed` stays truthful.
 4. Add **paired** fixtures in `evals/`: a known-vulnerable case that must be detected and
@@ -92,6 +92,44 @@ than opening a pull request that reveals it.
   `git commit -s`. There is no CLA: on a small security project a CLA mostly signals a
   future relicence, and we would rather have your trust.
 - Describe what you tested and what you did not. "I did not test X" is a welcome sentence.
+
+## Releasing
+
+Before 1.0, a release that adds a feature is a minor version and one that only fixes is a
+patch. A release is one commit, `docs: prepare vX.Y.Z`, with an annotated tag on it, so the
+tagged source carries its own changelog entry and release notes.
+
+There is no `Unreleased` section: a change gets its changelog entry when the release that
+ships it is prepared, not when it is committed.
+
+1. Read what changed since the last release: `git log vPREVIOUS..HEAD`.
+2. Add `## [X.Y.Z] - YYYY-MM-DD` at the top of [CHANGELOG.md](CHANGELOG.md), with its
+   `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed` and `Security` entries as
+   [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) defines them, and its compare
+   link at the bottom: `[X.Y.Z]: https://github.com/jaylordibe/sulayi/compare/vPREVIOUS...vX.Y.Z`.
+3. Write the release notes for users in `docs/releases/vX.Y.Z.md`.
+4. Point the README's Status section at the new release.
+5. Commit, tag and push:
+
+   ```bash
+   git commit -m "docs: prepare vX.Y.Z"
+   git tag -a vX.Y.Z -m "vX.Y.Z — <one line>"
+   git push && git push origin vX.Y.Z
+   ```
+
+6. Create the GitHub Release from the notes. Their links are relative to `docs/releases/`,
+   which does not resolve on a release page, so make them absolute first:
+
+   ```bash
+   sed -e 's#](\.\./\.\./#](https://github.com/jaylordibe/sulayi/blob/vX.Y.Z/#g' \
+       -e 's#](\.\./#](https://github.com/jaylordibe/sulayi/blob/vX.Y.Z/docs/#g' \
+       -e 's#](\(v[0-9][^)]*\.md\)#](https://github.com/jaylordibe/sulayi/blob/vX.Y.Z/docs/releases/\1#g' \
+       docs/releases/vX.Y.Z.md > /tmp/notes.md
+   gh release create vX.Y.Z --title "vX.Y.Z" --notes-file /tmp/notes.md --verify-tag
+   ```
+
+`go install ...@latest` picks up the tag once the Go module proxy refreshes its cache;
+`@vX.Y.Z` works at once.
 
 ## Framework adapters
 
