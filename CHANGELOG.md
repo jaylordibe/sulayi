@@ -8,6 +8,11 @@ consumer can detect a change rather than misparse.
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-10
+
+Adds a headless browser for single-page applications. Release notes written for users are
+in [docs/releases/v0.2.0.md](docs/releases/v0.2.0.md).
+
 ### Added
 
 - **A headless browser for single-page applications** ([ADR-0026](docs/adr/0026-headless-browser-with-no-network-of-its-own.md)),
