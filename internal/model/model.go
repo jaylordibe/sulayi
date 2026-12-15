@@ -227,6 +227,67 @@ type Parameter struct {
 	Name     string
 	In       string // path, query, header, cookie, body
 	Required bool
+	// Schema is the parameter's declared type, when a source declared one.
+	// nil means unknown, never "any value is valid".
+	Schema *Schema
+}
+
+// Schema is the subset of JSON Schema Sulayi reads from a specification: enough
+// to build a valid request and to know which properties a client may not set.
+// It is deliberately not a JSON Schema engine — validation keywords Sulayi
+// never acts on are not kept.
+//
+// A Schema graph is acyclic: a reference cycle, or nesting past the parser's
+// depth limit, ends in a node with Truncated set. Shared sub-schemas may be the
+// same pointer, so a walker must bound its own depth and never mutate a node.
+type Schema struct {
+	// Type is object, array, string, integer, number or boolean; empty when the
+	// document did not say.
+	Type   string
+	Format string
+	// Enum holds the permitted values as decoded JSON (string, json.Number,
+	// bool or nil).
+	Enum       []any
+	Required   []string
+	Properties map[string]*Schema
+	Items      *Schema
+	Minimum    *float64
+	Maximum    *float64
+	MinLength  *int
+	MaxLength  *int
+	Pattern    string
+	Nullable   bool
+	// ReadOnly is a property the server sets and a client must not; WriteOnly
+	// one a client sends and the server must not return.
+	ReadOnly  bool
+	WriteOnly bool
+	// Example and Default are decoded JSON, when the document gave one.
+	Example any
+	Default any
+	// Truncated marks where a reference cycle or the depth limit cut the
+	// schema short: what lies beyond is unknown.
+	Truncated bool
+}
+
+// Body is an operation's declared request body.
+type Body struct {
+	Required bool
+	// Content maps a lower-case media type to its schema, which may be nil when
+	// the media type was declared without one.
+	Content map[string]*Schema
+}
+
+// SecurityScheme is one entry of a specification's security schemes: how a
+// declared requirement is satisfied.
+type SecurityScheme struct {
+	// Type is apiKey, http, oauth2, openIdConnect or mutualTLS.
+	Type string
+	// Scheme is the HTTP authentication scheme, e.g. bearer or basic.
+	Scheme       string
+	BearerFormat string
+	// In and Name locate an API key: header, query or cookie, and its name.
+	In   string
+	Name string
 }
 
 // SecurityRequirement is one declared authentication requirement. Schemes are
@@ -245,6 +306,8 @@ type Operation struct {
 	PathTemplate string
 	BaseURL      string
 	Parameters   []Parameter
+	// Body is the declared request body, nil when no source declared one.
+	Body *Body
 	// Security holds declared security requirements.
 	//
 	// nil          — the specification said nothing (unstated).
@@ -720,8 +783,13 @@ type RecipeFixture struct {
 
 // RecipeOperationOf snapshots an operation for a recipe.
 func RecipeOperationOf(op Operation) RecipeOperation {
-	r := RecipeOperation{ID: op.ID, Method: op.Method, PathTemplate: op.PathTemplate,
-		Parameters: append([]Parameter(nil), op.Parameters...)}
+	// A recipe names its inputs, not their schemas: the schema graph is the
+	// specification's, and storing it in every recipe would multiply its size.
+	r := RecipeOperation{ID: op.ID, Method: op.Method, PathTemplate: op.PathTemplate}
+	for _, p := range op.Parameters {
+		p.Schema = nil
+		r.Parameters = append(r.Parameters, p)
+	}
 	if u, err := url.Parse(op.BaseURL); err == nil {
 		r.BasePath = strings.TrimRight(u.Path, "/")
 	}

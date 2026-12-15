@@ -19,6 +19,7 @@
 package openapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,11 +58,6 @@ const maxOperations = 5000
 // document, as a backstop to the alias cap.
 const parseTimeout = 15 * time.Second
 
-// ErrSwagger2 is returned for Swagger 2.0 documents. Half-parsing a format we do
-// not properly support would produce a confidently wrong attack surface, so it
-// is refused outright and recorded as blocked coverage.
-var ErrSwagger2 = errors.New("openapi: Swagger 2.0 is not supported; convert the document to OpenAPI 3.x")
-
 // Result is the outcome of ingesting a document.
 type Result struct {
 	Operations []model.Operation
@@ -77,6 +73,8 @@ type Result struct {
 	Fidelity Fidelity
 	// Warnings records recoverable problems, sanitized.
 	Warnings []string
+	// SecuritySchemes are the document's declared schemes, by name.
+	SecuritySchemes map[string]model.SecurityScheme
 }
 
 // FidelityLevel grades how trustworthy a document's declared security is as an
@@ -114,46 +112,12 @@ type Fidelity struct {
 	Detail     string
 }
 
-// document is the subset of OpenAPI that Sulayi reads.
-type document struct {
-	OpenAPI string                    `json:"openapi"`
-	Swagger string                    `json:"swagger"`
-	Info    info                      `json:"info"`
-	Servers []server                  `json:"servers"`
-	Paths   map[string]map[string]any `json:"paths"`
-	Comps   components                `json:"components"`
-	Securit []map[string][]string     `json:"security"`
-}
-
-type info struct {
-	Title   string `json:"title"`
-	Version string `json:"version"`
-}
-
-type server struct {
-	URL string `json:"url"`
-}
-
-type components struct {
-	Parameters map[string]json.RawMessage `json:"parameters"`
-}
-
-// operation is one method entry under a path.
-type operation struct {
-	OperationID string                `json:"operationId"`
-	Summary     string                `json:"summary"`
-	Deprecated  bool                  `json:"deprecated"`
-	Parameters  []parameter           `json:"parameters"`
-	Security    []map[string][]string `json:"security"`
-	// securityPresent distinguishes an absent `security` from `security: []`.
-	securityPresent bool
-}
-
+// parameter is one decoded, resolved parameter.
 type parameter struct {
-	Name     string `json:"name"`
-	In       string `json:"in"`
-	Required bool   `json:"required"`
-	Ref      string `json:"$ref"`
+	Name     string
+	In       string
+	Required bool
+	Schema   *model.Schema
 }
 
 var httpMethods = map[string]bool{
@@ -161,7 +125,8 @@ var httpMethods = map[string]bool{
 	"options": true, "head": true, "patch": true, "trace": true,
 }
 
-// Parse ingests a specification document.
+// Parse ingests a specification document: OpenAPI 3.x, or Swagger 2.0, which
+// is converted to the same form first so that one parser describes both.
 //
 // baseURL is the target's origin, used when the document's servers are relative
 // or absent. source records where the document came from, for provenance.
@@ -178,80 +143,123 @@ func Parse(raw []byte, baseURL string, source model.Source) (Result, error) {
 		return Result{}, err
 	}
 
-	var doc document
-	if err := json.Unmarshal(jsonBytes, &doc); err != nil {
-		return Result{}, fmt.Errorf("openapi: document is not valid: %s", sanitize(err.Error()))
-	}
-	if doc.Swagger != "" && doc.OpenAPI == "" {
-		return Result{}, ErrSwagger2
-	}
-	if doc.OpenAPI == "" {
-		return Result{}, errors.New("openapi: document has no \"openapi\" version field")
-	}
-	if !strings.HasPrefix(doc.OpenAPI, "3.") {
-		return Result{}, fmt.Errorf("openapi: unsupported version %q; 3.x is required", sanitize(doc.OpenAPI))
-	}
-
-	// Re-decode to learn which operations actually carry a `security` key, which
-	// json.Unmarshal into a slice cannot distinguish from an empty list.
-	var rawDoc map[string]json.RawMessage
-	if err := json.Unmarshal(jsonBytes, &rawDoc); err != nil {
-		return Result{}, fmt.Errorf("openapi: document is not an object: %s", sanitize(err.Error()))
-	}
-	rootSecurityPresent := false
-	if _, ok := rawDoc["security"]; ok {
-		rootSecurityPresent = true
-	}
-
-	res := Result{
-		Version: sanitize(doc.OpenAPI),
-		Title:   sanitize(doc.Info.Title),
-	}
-
-	base := resolveBase(doc.Servers, baseURL, &res)
-
-	for path, methods := range doc.Paths {
-		var shared []parameter
-		if raw, ok := methods["parameters"]; ok {
-			var warns, refs []string
-			shared, warns, refs = decodePathParams(raw, doc.Comps)
-			res.Warnings = append(res.Warnings, warns...)
-			res.ExternalRefs = append(res.ExternalRefs, refs...)
+	// Numbers stay as written: an example id above 2^53 must not be rounded
+	// into a different id.
+	var root map[string]any
+	dec := json.NewDecoder(bytes.NewReader(jsonBytes))
+	dec.UseNumber()
+	if err := dec.Decode(&root); err != nil || root == nil {
+		msg := "not an object"
+		if err != nil {
+			msg = sanitize(err.Error())
 		}
-		for method, rawOp := range methods {
+		return Result{}, fmt.Errorf("openapi: document is not valid: %s", msg)
+	}
+	// One resolver, one work budget and one deadline cover the whole
+	// conversion, Swagger 2.0 included: the input size cap does not bound the
+	// cost of expanding references, and a document served by the target is
+	// hostile input.
+	r := newResolver(root, time.Now().Add(parseTimeout))
+	version := versionField(root["openapi"])
+	if swagger := versionField(root["swagger"]); swagger != "" && version == "" {
+		if !strings.HasPrefix(swagger, "2.") {
+			return Result{}, fmt.Errorf("openapi: unsupported Swagger version %q", sanitize(swagger))
+		}
+		root = convertSwagger2(root, r)
+		r.root = root
+		version = "swagger " + swagger
+	} else {
+		if version == "" {
+			return Result{}, errors.New("openapi: document has no \"openapi\" version field")
+		}
+		if !strings.HasPrefix(version, "3.") {
+			return Result{}, fmt.Errorf("openapi: unsupported version %q; 3.x is required", sanitize(version))
+		}
+	}
+
+	info, _ := root["info"].(map[string]any)
+	res := Result{
+		Version: sanitize(version),
+		Title:   sanitize(str(info["title"])),
+	}
+	comps, _ := root["components"].(map[string]any)
+	res.SecuritySchemes = r.securitySchemes(comps["securitySchemes"])
+
+	rootSecurity, rootSecurityPresent := root["security"]
+	base := resolveBase(root["servers"], baseURL, &res)
+
+	// Paths and methods are walked in sorted order, so that what the budget
+	// admits, and how shared references are expanded, is the same on every run.
+	paths, _ := root["paths"].(map[string]any)
+	for _, path := range sortedKeys(paths) {
+		if r.exhausted {
+			break
+		}
+		item, _, ok := r.deref(paths[path])
+		if !ok {
+			continue
+		}
+		shared := r.parameters(item["parameters"])
+		for _, method := range sortedKeys(item) {
 			lower := strings.ToLower(method)
 			if !httpMethods[lower] {
 				continue
 			}
-			op, warns, refs := decodeOperation(rawOp, doc.Comps)
-			res.Warnings = append(res.Warnings, warns...)
-			res.ExternalRefs = append(res.ExternalRefs, refs...)
-			op.Parameters = withPathParams(op.Parameters, shared)
-
-			security, present := effectiveSecurity(op, doc.Securit, rootSecurityPresent)
+			if len(res.Operations) >= maxOperations {
+				return Result{}, fmt.Errorf(
+					"openapi: document declares more than the limit of %d operations", maxOperations)
+			}
+			if !r.charge(1) {
+				break
+			}
+			var opObj map[string]any
+			switch v := item[method].(type) {
+			case map[string]any:
+				opObj = v
+			case nil:
+				// "get:" with no body in YAML: an operation that declares nothing.
+				opObj = map[string]any{}
+			default:
+				res.Warnings = append(res.Warnings, "an operation could not be decoded")
+				continue
+			}
+			params := withPathParams(r.parameters(opObj["parameters"]), shared)
 
 			m := model.Operation{
 				ID:           model.OperationID(lower, path),
 				Method:       strings.ToUpper(lower),
 				PathTemplate: path,
 				BaseURL:      base,
-				Parameters:   toModelParams(op.Parameters, path),
-				Deprecated:   op.Deprecated,
-				Summary:      sanitize(op.Summary),
+				Parameters:   toModelParams(params, path),
+				Body:         r.body(opObj["requestBody"]),
+				Deprecated:   opObj["deprecated"] == true,
+				Summary:      sanitize(str(opObj["summary"])),
 				Sources:      []model.Source{source},
 			}
-			if present {
-				m.Security = security
+			if opSec, present := opObj["security"]; present {
+				m.Security = r.security(opSec)
+			} else if rootSecurityPresent {
+				m.Security = r.security(rootSecurity)
 			}
 			res.Operations = append(res.Operations, m)
 		}
 	}
 
-	if len(res.Operations) > maxOperations {
-		return Result{}, fmt.Errorf(
-			"openapi: document declares %d operations, more than the limit of %d",
-			len(res.Operations), maxOperations)
+	// A document too expensive to convert is refused, not half-read: a
+	// surface cut at an arbitrary point would be confidently incomplete.
+	if r.exhausted {
+		if r.late {
+			return Result{}, fmt.Errorf("openapi: converting the document exceeded %s and was abandoned", parseTimeout)
+		}
+		return Result{}, fmt.Errorf("openapi: the document expands to more than %d elements through its "+
+			"references, more than any specification needs; it is refused as too expensive to convert", maxWork)
 	}
+	if r.lossy {
+		res.Warnings = append(res.Warnings, "some schemas offer alternatives (oneOf, anyOf or several "+
+			"types); only the first is used to build requests")
+	}
+	res.Warnings = append(res.Warnings, r.warns...)
+	res.ExternalRefs = append(res.ExternalRefs, r.external...)
 
 	model.SortOperations(res.Operations)
 	sort.Strings(res.ExternalRefs)
@@ -260,6 +268,48 @@ func Parse(raw []byte, baseURL string, source model.Source) (Result, error) {
 	res.Warnings = dedupe(res.Warnings)
 	res.Fidelity = gradeFidelity(res.Operations)
 	return res, nil
+}
+
+// parameters decodes and resolves a parameters list. A refused external
+// reference is recorded by the resolver and contributes no parameter.
+func (r *resolver) parameters(v any) []parameter {
+	list, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]parameter, 0, len(list))
+	for _, raw := range list {
+		if !r.charge(1) {
+			return out
+		}
+		obj, _, ok := r.deref(raw)
+		if !ok {
+			continue
+		}
+		p := parameter{Name: str(obj["name"]), In: str(obj["in"]), Required: obj["required"] == true}
+		if sch, ok := obj["schema"]; ok {
+			p.Schema = r.schema(sch, 0, map[string]bool{})
+		} else if content, ok := obj["content"].(map[string]any); ok {
+			// A parameter may carry its schema under one media type instead.
+			for _, mt := range sortedKeys(content) {
+				if media, ok := content[mt].(map[string]any); ok {
+					p.Schema = r.schema(media["schema"], 0, map[string]bool{})
+					break
+				}
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // toJSON accepts either JSON or YAML.
@@ -343,68 +393,6 @@ func isNameByte(b byte) bool {
 		(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
-// decodeOperation reads one operation, resolving only local parameter
-// references. External references are refused and returned for reporting.
-func decodeOperation(rawOp any, comps components) (operation, []string, []string) {
-	var warns, refs []string
-
-	encoded, err := json.Marshal(rawOp)
-	if err != nil {
-		return operation{}, []string{"an operation could not be decoded"}, nil
-	}
-	var op operation
-	if err := json.Unmarshal(encoded, &op); err != nil {
-		return operation{}, []string{"an operation could not be decoded"}, nil
-	}
-
-	var asMap map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &asMap); err == nil {
-		_, op.securityPresent = asMap["security"]
-	}
-
-	op.Parameters, warns, refs = resolveParams(op.Parameters, comps)
-	return op, warns, refs
-}
-
-// decodePathParams decodes the parameters a path item declares for all of its
-// operations.
-func decodePathParams(raw any, comps components) ([]parameter, []string, []string) {
-	encoded, err := json.Marshal(raw)
-	if err != nil {
-		return nil, []string{"a path's parameters could not be decoded"}, nil
-	}
-	var params []parameter
-	if err := json.Unmarshal(encoded, &params); err != nil {
-		return nil, []string{"a path's parameters could not be decoded"}, nil
-	}
-	return resolveParams(params, comps)
-}
-
-// resolveParams resolves local parameter references, refusing external ones.
-func resolveParams(params []parameter, comps components) ([]parameter, []string, []string) {
-	var warns, refs []string
-	resolved := make([]parameter, 0, len(params))
-	for _, p := range params {
-		if p.Ref == "" {
-			resolved = append(resolved, p)
-			continue
-		}
-		if !strings.HasPrefix(p.Ref, "#/") {
-			// External references are a second, unguarded network and filesystem
-			// client. Refuse and record rather than resolve.
-			refs = append(refs, sanitize(p.Ref))
-			continue
-		}
-		target, err := resolveLocalParam(p.Ref, comps, 0)
-		if err != nil {
-			warns = append(warns, "unresolved local reference: "+sanitize(p.Ref))
-			continue
-		}
-		resolved = append(resolved, target)
-	}
-	return resolved, warns, refs
-}
-
 // withPathParams adds the path item's parameters to an operation's. As
 // OpenAPI specifies, an operation's own definition of a parameter — the same
 // name in the same location — overrides the path item's.
@@ -425,50 +413,35 @@ func withPathParams(own, shared []parameter) []parameter {
 	return out
 }
 
-// resolveLocalParam resolves a "#/components/parameters/Name" pointer.
-func resolveLocalParam(ref string, comps components, depth int) (parameter, error) {
-	if depth > maxRefDepth {
-		return parameter{}, errors.New("reference depth exceeded")
+// security maps a decoded security list to the model. An empty member is
+// preserved, because it is what makes authentication optional.
+//
+// A value that is not a list of objects — a YAML author's missing dash turns
+// the list into a map — declares nothing that can be read. It is recorded as
+// unstated (nil) with a warning, never as an empty list: an empty list means
+// "explicitly public", and reading a typo as that would switch off the
+// missing-authentication check for the route.
+func (r *resolver) security(v any) []model.SecurityRequirement {
+	if v == nil {
+		return []model.SecurityRequirement{}
 	}
-	const prefix = "#/components/parameters/"
-	if !strings.HasPrefix(ref, prefix) {
-		return parameter{}, fmt.Errorf("unsupported local reference")
-	}
-	name := strings.TrimPrefix(ref, prefix)
-	rawParam, ok := comps.Parameters[name]
+	list, ok := v.([]any)
 	if !ok {
-		return parameter{}, fmt.Errorf("reference not found")
+		r.warns = append(r.warns, "a security declaration is not a list and was ignored; the operations it "+
+			"covers are treated as stating nothing")
+		return nil
 	}
-	var p parameter
-	if err := json.Unmarshal(rawParam, &p); err != nil {
-		return parameter{}, err
-	}
-	if p.Ref != "" {
-		if !strings.HasPrefix(p.Ref, "#/") {
-			return parameter{}, errors.New("external reference refused")
+	out := make([]model.SecurityRequirement, 0, len(list))
+	for _, raw := range list {
+		req, ok := raw.(map[string]any)
+		if !ok {
+			r.warns = append(r.warns, "a security requirement is not an object and was ignored; the "+
+				"operations it covers are treated as stating nothing")
+			return nil
 		}
-		return resolveLocalParam(p.Ref, comps, depth+1)
-	}
-	return p, nil
-}
-
-// effectiveSecurity applies the override rules. The boolean reports whether the
-// document said anything at all about this operation.
-func effectiveSecurity(op operation, rootSecurity []map[string][]string, rootPresent bool) ([]model.SecurityRequirement, bool) {
-	if op.securityPresent {
-		return convertSecurity(op.Security), true
-	}
-	if rootPresent {
-		return convertSecurity(rootSecurity), true
-	}
-	return nil, false
-}
-
-// convertSecurity maps the wire form to the model. An empty member is preserved,
-// because it is what makes authentication optional.
-func convertSecurity(in []map[string][]string) []model.SecurityRequirement {
-	out := make([]model.SecurityRequirement, 0, len(in))
-	for _, req := range in {
+		if !r.charge(1 + len(req)) {
+			return nil
+		}
 		schemes := make([]string, 0, len(req))
 		for name := range req {
 			schemes = append(schemes, sanitize(name))
@@ -477,6 +450,18 @@ func convertSecurity(in []map[string][]string) []model.SecurityRequirement {
 		out = append(out, model.SecurityRequirement{Schemes: schemes})
 	}
 	return out
+}
+
+// versionField reads the openapi or swagger field, which unquoted YAML
+// ("swagger: 2.0") decodes as a number.
+func versionField(v any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case json.Number:
+		return val.String()
+	}
+	return ""
 }
 
 // toModelParams converts parameters, and infers path parameters from the path
@@ -492,7 +477,7 @@ func toModelParams(in []parameter, pathTemplate string) []model.Parameter {
 		in := strings.ToLower(sanitize(p.In))
 		// Path parameters are always required, whatever the document claims.
 		required := p.Required || in == "path"
-		out = append(out, model.Parameter{Name: name, In: in, Required: required})
+		out = append(out, model.Parameter{Name: name, In: in, Required: required, Schema: p.Schema})
 		if in == "path" {
 			seen[name] = true
 		}
@@ -533,11 +518,13 @@ func pathTemplateParams(path string) []string {
 
 // resolveBase picks the base URL, preferring the target origin the operator
 // supplied over a server entry the document controls.
-func resolveBase(servers []server, baseURL string, res *Result) string {
-	if len(servers) == 0 {
+func resolveBase(servers any, baseURL string, res *Result) string {
+	list, _ := servers.([]any)
+	if len(list) == 0 {
 		return strings.TrimRight(baseURL, "/")
 	}
-	raw := strings.TrimSpace(servers[0].URL)
+	first, _ := list[0].(map[string]any)
+	raw := strings.TrimSpace(str(first["url"]))
 	if raw == "" || raw == "/" {
 		return strings.TrimRight(baseURL, "/")
 	}

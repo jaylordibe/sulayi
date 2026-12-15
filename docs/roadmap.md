@@ -35,10 +35,10 @@ plan and ADR, and ends with a dated measurement entry.
 | Phase | What it delivers | Status |
 |---|---|---|
 | **M4** | Measurement entry 4: the browser fix on Juice Shop | Next |
-| **P1a** | Foundations: request bodies and types in the surface model (F1), request synthesis from schemas (F2), one weakness-class catalogue as the source of the report's coverage lists (T1); defects D5–D9, D11, D12; redaction by JSON key | Planned |
+| **P1a** | Foundations: request bodies and types in the surface model (F1), request synthesis from schemas (F2), one weakness-class catalogue as the source of the report's coverage lists (T1); defects D5–D9, D11–D13; redaction by JSON key; Swagger 2.0 | In progress — the surface model, Swagger 2.0, D5, D6, D13 and key redaction are implemented ([ADR-0027](adr/0027-request-shapes-in-the-surface-model.md)); synthesis, the catalogue, D7–D9, D11 and D12 next |
 | **P1b** | Authorization depth: cross-account writes and deletes (A1), function-level writes (A2), cross-tenant isolation (A3), mass assignment (A4), injection in request bodies (I1), run comparison and CI baselines (R1) | Planned |
 | **P1c** | Multi-step scenarios (F3); logout invalidation and JWT forgery (A5) | Planned |
-| **P2** | Path traversal, NoSQL and stored XSS; SSRF through a callback listener; uploads; race conditions and business flows; configuration observations; resource consumption; risk ranking; Swagger 2.0 and API versions; a tamper-evident request log | Planned |
+| **P2** | Path traversal, NoSQL and stored XSS; SSRF through a callback listener; uploads; race conditions and business flows; configuration observations; resource consumption; risk ranking; API versions; a tamper-evident request log | Planned |
 
 ### Acceptance criteria for the phases still ahead
 

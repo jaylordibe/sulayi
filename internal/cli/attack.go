@@ -342,6 +342,13 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 		if err != nil {
 			return fail(ExitAborted, "discovery failed: %v", err)
 		}
+		// The run goes on without the specification it may have been meant
+		// to use; the operator hears it now, not only in the report.
+		for _, w := range surface.Warnings {
+			if strings.HasPrefix(w, unparsedGuessedDocument) {
+				fmt.Fprintf(stderr, "sulayi: warning: %s\n", w)
+			}
+		}
 	}
 
 	// Framework adapters run before planning, because their whole purpose is to
@@ -415,6 +422,11 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 	// Discovery of surface the specification does not describe. It runs after
 	// adapters so that a path an adapter already accounted for corroborates
 	// that operation rather than appearing as a separate undocumented route.
+	// candidates are kept so that the undocumented rows can be recomputed
+	// once the crawler and the browser have added operations: a path either
+	// of them established is an operation, not an untested undocumented path.
+	var candidates []model.PathCandidate
+	discoveryRan := false
 	if sources := cfg.DiscoverySources(); sources.Any() {
 		found := discovery.Run(ctx, discovery.Options{
 			Target: cfg.Target.BaseURL,
@@ -423,20 +435,12 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 			Enable: sources,
 			Now:    now,
 		})
-		m := discovery.Merge(surface.Operations, found.Candidates)
-		surface.Discovered = m.Undocumented
-		surface.DiscoveryCorroborated = m.Corroborated
-		surface.DiscoveryOffOrigin = m.OffOrigin
+		candidates, discoveryRan = found.Candidates, true
 		surface.DiscoveryAttempts = found.Attempts
 		surface.DiscoveryIncomplete = found.Incomplete
 		surface.DiscoveryLimitations = found.Limitations
 		surface.DiscoveryRequests = found.Requests
 		surface.DiscoveryBytes = found.Bytes
-
-		if n := len(m.Undocumented); n > 0 {
-			fmt.Fprintf(stderr, "sulayi: discovery found %d path(s) no specification or adapter "+
-				"describes; each is recorded as untested\n", n)
-		}
 		if found.Incomplete {
 			fmt.Fprintln(stderr, "sulayi: discovery stopped at a budget, so the discovered "+
 				"surface below is a floor rather than a total")
@@ -553,6 +557,17 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 	// surface the crawler cannot see (ADR-0026).
 	if browserExe != "" {
 		runBrowser(ctx, cfg, browserExe, client, guard, identities, &surface, stderr)
+	}
+
+	if discoveryRan {
+		m := discovery.Merge(surface.Operations, candidates)
+		surface.Discovered = m.Undocumented
+		surface.DiscoveryCorroborated = m.Corroborated
+		surface.DiscoveryOffOrigin = m.OffOrigin
+		if n := len(m.Undocumented); n > 0 {
+			fmt.Fprintf(stderr, "sulayi: discovery found %d path(s) no specification, adapter, crawl or "+
+				"browser describes; each is recorded as untested\n", n)
+		}
 	}
 
 	// A GET route reached by link only while signed in, with no other
@@ -763,6 +778,10 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 	return persistAndSummarize(res, run, cfg.Policy, stdout, stderr)
 }
 
+// unparsedGuessedDocument opens the warning recorded when a document at a
+// well-known path could not be parsed and the run continued without it.
+const unparsedGuessedDocument = "a document served at a well-known path could not be parsed"
+
 // discover builds the attack surface.
 // When specOptional is true — another source can supply a surface — a missing
 // specification is not an error: the run proceeds with what can be observed,
@@ -858,6 +877,14 @@ func discover(ctx context.Context, cfg config.Config, client *httpx.Client, now 
 					"  This is a refusal, not a clean result. Cloud metadata addresses are\n"+
 					"  always denied. To assess a different host, widen scope deliberately:\n"+
 					"    scope.include in sulayi.yaml", scopeRefusal)
+		}
+		if raw == nil && parseFailure != nil && specOptional {
+			// A guessed path is not the operator's choice: when other sources
+			// can supply the surface, one bad document there costs only itself,
+			// and the report says what it was.
+			return engine.Surface{Warnings: []string{fmt.Sprintf(unparsedGuessedDocument+
+				", so no specification was used and the surface is what framework adapters, a browser "+
+				"recording and crawling could observe: %v", parseFailure)}}, nil
 		}
 		if raw == nil && parseFailure != nil {
 			return engine.Surface{}, fmt.Errorf(

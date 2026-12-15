@@ -23,6 +23,9 @@ type Request struct {
 	// ResourceType is the browser's classification: Document, XHR, Fetch,
 	// Script, Image and so on.
 	ResourceType string
+	// PostData is the body the page would have sent, when the browser
+	// reported one.
+	PostData string
 }
 
 // Response is what the relay obtained, handed back to the page.
@@ -159,9 +162,10 @@ func (p *Page) loop() {
 				RequestID    string `json:"requestId"`
 				ResourceType string `json:"resourceType"`
 				Request      struct {
-					URL     string            `json:"url"`
-					Method  string            `json:"method"`
-					Headers map[string]string `json:"headers"`
+					URL      string            `json:"url"`
+					Method   string            `json:"method"`
+					Headers  map[string]string `json:"headers"`
+					PostData string            `json:"postData"`
 				} `json:"request"`
 			}
 			if err := json.Unmarshal(ev.Params, &rp); err != nil || rp.RequestID == "" {
@@ -175,6 +179,7 @@ func (p *Page) loop() {
 				p.handle(rp.RequestID, Request{
 					Method: strings.ToUpper(rp.Request.Method), URL: rp.Request.URL,
 					Header: rp.Request.Headers, ResourceType: rp.ResourceType,
+					PostData: rp.Request.PostData,
 				})
 			}()
 		case "Page.lifecycleEvent":

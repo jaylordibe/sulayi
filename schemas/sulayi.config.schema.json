@@ -76,7 +76,7 @@
         },
         "allowPrivateAddresses": {
           "type": "boolean",
-          "description": "Permit loopback and RFC1918 addresses. Required for a local target; cloud metadata addresses stay denied regardless."
+          "description": "Permit loopback and RFC1918 addresses for the target and for hosts listed exactly in include; a host matched only by a wildcard never resolves to a private address. Required for a local target; cloud metadata addresses stay denied regardless."
         }
       }
     },

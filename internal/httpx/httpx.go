@@ -277,7 +277,7 @@ func (c *Client) dialContext(ctx context.Context, network, addr string) (net.Con
 	}
 
 	for _, a := range addrs {
-		if d := c.policy.CheckAddr(a); !d.Allowed {
+		if d := c.policy.CheckDial(host, a); !d.Allowed {
 			return nil, &ErrOutOfScope{Target: a.String(), Reason: d.Reason}
 		}
 	}

@@ -53,6 +53,12 @@ type Policy struct {
 	// assessment is the normal case, so this is expected to be set — but it is
 	// set deliberately rather than by accident.
 	allowPrivate bool
+	// privateHosts are the hosts allowPrivate applies to: the target and every
+	// host an entry names exactly. A host reached only through a wildcard
+	// grant never resolves to a private address, whatever allowPrivate says —
+	// the operator never saw that name, and an attacker who controls its DNS
+	// could otherwise point it into the operator's own network.
+	privateHosts map[string]bool
 	// mu guards recorded. CheckURL is called from every assessment goroutine, so
 	// an unsynchronised map here is a concurrent-write crash, not a data-quality
 	// problem.
@@ -120,7 +126,16 @@ func New(entries []Entry, allowPrivate bool) (*Policy, error) {
 		e.Host = host
 		normalized = append(normalized, e)
 	}
-	return &Policy{entries: normalized, allowPrivate: allowPrivate, recorded: map[string]struct{}{}}, nil
+	p := &Policy{entries: normalized, allowPrivate: allowPrivate, recorded: map[string]struct{}{},
+		privateHosts: map[string]bool{}}
+	if allowPrivate {
+		for _, e := range normalized {
+			if !strings.HasPrefix(e.Host, "*.") {
+				p.privateHosts[e.Host] = true
+			}
+		}
+	}
+	return p, nil
 }
 
 // AllowsPrivate reports whether private and loopback addresses are permitted.
@@ -194,12 +209,32 @@ func (p *Policy) CheckURL(raw string) Decision {
 		host, strings.Join(p.EntryStrings(), ", "))}
 }
 
-// CheckAddr evaluates a resolved IP address.
+// CheckDial evaluates an address a host resolved to, at dial time. Private and
+// loopback addresses are permitted only when private addressing is on and the
+// host is one a scope entry names exactly; see privateHosts.
+func (p *Policy) CheckDial(host string, addr netip.Addr) Decision {
+	h, err := normalizeHost(host)
+	if err != nil {
+		return Decision{false, "host is not usable: " + err.Error()}
+	}
+	d := p.checkAddr(addr, p.allowPrivate && p.privateHosts[h])
+	if !d.Allowed && p.allowPrivate && !p.privateHosts[h] && p.checkAddr(addr, true).Allowed {
+		d.Reason = fmt.Sprintf("address %s is private, and %s is in scope only through a wildcard grant; "+
+			"private addresses are permitted only for the target and hosts listed exactly in scope.include",
+			addr.WithZone(""), h)
+	}
+	return d
+}
+
+// checkAddr evaluates a resolved IP address.
 //
 // This is the second gate. It exists because a hostname that passes CheckURL can
 // still resolve to an address we must never contact — that is the whole of DNS
-// rebinding, and of a target pointing its own DNS at instance metadata.
-func (p *Policy) CheckAddr(addr netip.Addr) Decision {
+// rebinding, and of a target pointing its own DNS at instance metadata. The
+// dialer reaches it through CheckDial, which also decides whether private
+// addressing applies to the host being dialled; there is deliberately no
+// exported form that ignores the host.
+func (p *Policy) checkAddr(addr netip.Addr, allowPrivate bool) Decision {
 	if !addr.IsValid() {
 		return Decision{false, "address is not valid"}
 	}
@@ -216,7 +251,7 @@ func (p *Policy) CheckAddr(addr netip.Addr) Decision {
 			return Decision{false, fmt.Sprintf("address %s is in denied range %s", addr, pre)}
 		}
 	}
-	if !p.allowPrivate {
+	if !allowPrivate {
 		for _, pre := range privatePrefixes {
 			if prefixContains(pre, addr) {
 				return Decision{false, fmt.Sprintf(

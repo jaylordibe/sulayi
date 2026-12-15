@@ -31,12 +31,14 @@ const (
 )
 
 // observed is a request a front end was seen making, reduced to what
-// discovery keeps: its method, its path under the target's base path, and the
-// names of its query parameters. Values are never kept.
+// discovery keeps: its method, its path under the target's base path, the
+// names of its query parameters and the shape of its body. Values are never
+// kept.
 type observed struct {
 	method string
 	path   string
 	query  []string
+	body   *model.Body
 }
 
 // observer turns requests a front end made — recorded in a HAR, or made in
@@ -139,6 +141,7 @@ func (o observer) operation(ob observed, src model.Source) model.Operation {
 		BaseURL: o.baseURL, Sources: []model.Source{src},
 	}
 	addQueryParams(&op, ob.query)
+	op.Body = ob.body
 	return op
 }
 

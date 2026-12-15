@@ -172,9 +172,13 @@ func (r *Redactor) Register(value, label string) {
 	defer r.mu.Unlock()
 	r.secrets[value] = label
 	// Also register encoded forms, so a secret that travels base64- or
-	// percent-encoded is still caught.
-	if enc := base64.StdEncoding.EncodeToString([]byte(value)); len(enc) >= 4 {
-		r.secrets[enc] = label
+	// percent-encoded is still caught. Unpadded and URL-safe base64 are how a
+	// secret appears inside a token or a URL.
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding,
+		base64.URLEncoding, base64.RawURLEncoding} {
+		if e := enc.EncodeToString([]byte(value)); len(e) >= 4 {
+			r.secrets[e] = label
+		}
 	}
 	if enc := url.QueryEscape(value); enc != value && len(enc) >= 4 {
 		r.secrets[enc] = label
@@ -210,7 +214,131 @@ func (r *Redactor) String(s string) string {
 	for _, re := range tokenPatterns {
 		s = re.ReplaceAllString(s, Placeholder)
 	}
-	return s
+	s = jsonMember.ReplaceAllStringFunc(s, redactMember)
+	return redactCards(s)
+}
+
+// jsonMember matches a JSON object member whose value is a string or a
+// number. It is lexical on purpose: evidence keeps its exact bytes and member
+// order, and a body cut at the evidence limit — no longer valid JSON — is
+// still redacted, including the string value the cut landed in, which runs
+// to the end of the text.
+var jsonMember = regexp.MustCompile(`"([A-Za-z0-9_.\-]{1,64})"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|\\?$)|-?[0-9][0-9.eE+\-]*)`)
+
+// redactMember replaces the value of a member whose key names a secret. The
+// key and the member's place in the document stay, because a finding's
+// evidence needs the shape; only the value goes.
+func redactMember(m string) string {
+	sub := jsonMember.FindStringSubmatch(m)
+	if sub == nil || !sensitiveKey(sub[1]) {
+		return m
+	}
+	return `"` + sub[1] + `"` + sub[2] + `"` + Placeholder + `"`
+}
+
+// sensitiveKeyNames are matched against a key lower-cased with "_", "-" and
+// "." removed, so access_token, accessToken and access-token are one key.
+var sensitiveKeyNames = map[string]bool{
+	"password": true, "passwd": true, "pwd": true, "passphrase": true, "secret": true,
+	"token": true, "authorization": true, "apikey": true, "privatekey": true, "otp": true,
+	"cardnumber": true, "ccnumber": true, "cvv": true, "cvc": true, "ssn": true, "pin": true,
+	"cookie": true, "session": true, "sessionid": true, "credential": true, "credentials": true,
+	"csrf": true, "xsrf": true,
+}
+
+// sensitiveKeySuffixes catch the compound forms: newPassword, clientSecret,
+// refreshToken, x_api_key.
+var sensitiveKeySuffixes = []string{"password", "secret", "token", "apikey", "privatekey", "secretkey",
+	"accesskey", "signingkey"}
+
+func sensitiveKey(key string) bool {
+	k := strings.ToLower(strings.NewReplacer("_", "", "-", "", ".", "").Replace(key))
+	if sensitiveKeyNames[k] {
+		return true
+	}
+	for _, suf := range sensitiveKeySuffixes {
+		if strings.HasSuffix(k, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+// cardNumber matches a payment card number: 15 or 16 digits, optionally
+// grouped by spaces or dashes, starting with an issuer prefix. A bare run of
+// digits is far more often an id or a millisecond timestamp, and those start
+// with other digits; the Luhn check below removes most of the rest.
+var cardNumber = regexp.MustCompile(`\b(?:4\d{3}|5[1-5]\d{2}|2[2-7]\d{2}|6011|65\d{2}|3[47]\d{2})(?:[ -]?\d){11,12}\b`)
+
+// redactCards replaces card numbers in text and in JSON strings. A bare JSON
+// number is left alone: a card number in an API is a string, a 16-digit
+// number is an identifier, and replacing it would leave the body invalid
+// JSON for every check that reads it.
+func redactCards(s string) string {
+	locs := cardNumber.FindAllStringIndex(s, -1)
+	if locs == nil {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		m := s[loc[0]:loc[1]]
+		if bareJSONNumber(s, loc[0], loc[1]) {
+			continue
+		}
+		b.WriteString(s[last:loc[0]])
+		b.WriteString(redactCard(m))
+		last = loc[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// bareJSONNumber reports whether s[start:end] is a whole unquoted JSON number:
+// preceded by a colon, a bracket or a comma, and followed by a delimiter.
+func bareJSONNumber(s string, start, end int) bool {
+	i := start - 1
+	for i >= 0 && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+		i--
+	}
+	if i < 0 || (s[i] != ':' && s[i] != '[' && s[i] != ',') {
+		return false
+	}
+	j := end
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r') {
+		j++
+	}
+	return j == len(s) || s[j] == ',' || s[j] == '}' || s[j] == ']'
+}
+
+func redactCard(m string) string {
+	digits := make([]byte, 0, len(m))
+	for i := 0; i < len(m); i++ {
+		if m[i] >= '0' && m[i] <= '9' {
+			digits = append(digits, m[i])
+		}
+	}
+	if (len(digits) != 15 && len(digits) != 16) || !luhn(digits) {
+		return m
+	}
+	return Placeholder
+}
+
+func luhn(digits []byte) bool {
+	sum := 0
+	double := false
+	for i := len(digits) - 1; i >= 0; i-- {
+		d := int(digits[i] - '0')
+		if double {
+			d *= 2
+			if d > 9 {
+				d -= 9
+			}
+		}
+		sum += d
+		double = !double
+	}
+	return sum%10 == 0
 }
 
 // Bytes redacts a body. Bodies are treated as text for redaction purposes;

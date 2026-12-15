@@ -29,15 +29,20 @@ type HARResult struct {
 	Truncated  bool
 }
 
-// harDoc decodes only what discovery uses: each request's method and URL.
-// Headers, cookies, bodies, timings and responses are never read into
-// memory, so nothing in them can be stored, logged or sent anywhere.
+// harDoc decodes only what discovery uses: each request's method, URL and
+// body. Headers, cookies, timings and responses are never read into memory,
+// so nothing in them can be stored, logged or sent anywhere. A body is read
+// only to take its shape — property names and types — and is dropped there.
 type harDoc struct {
 	Log struct {
 		Entries []struct {
 			Request struct {
-				Method string `json:"method"`
-				URL    string `json:"url"`
+				Method   string `json:"method"`
+				URL      string `json:"url"`
+				PostData struct {
+					MimeType string `json:"mimeType"`
+					Text     string `json:"text"`
+				} `json:"postData"`
 			} `json:"request"`
 		} `json:"entries"`
 	} `json:"log"`
@@ -63,9 +68,9 @@ var tokenSegment = regexp.MustCompile(`^(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A
 // is never permission to send any of them: nothing is replayed, and each
 // operation it yields is planned and gated exactly like one from a
 // specification. Only same-origin entries under the target's base path are
-// kept, and each becomes a method, a path and the names of its query
-// parameters — values are dropped, and an entry whose path carries a
-// token-like segment is left out entirely.
+// kept, and each becomes a method, a path, the names of its query
+// parameters and the shape of its body — values are dropped, and an entry
+// whose path carries a token-like segment is left out entirely.
 func ParseHAR(data []byte, baseURL string) (HARResult, error) {
 	var out HARResult
 	if len(data) > MaxHARBytes {
@@ -98,9 +103,11 @@ func ParseHAR(data []byte, baseURL string) (HARResult, error) {
 			out.Skipped++
 			continue
 		}
+		ob.body = bodyShape(e.Request.PostData.MimeType, []byte(e.Request.PostData.Text))
 		id := model.OperationID(ob.method, ob.path)
 		if i, ok := index[id]; ok {
 			addQueryParams(&out.Operations[i], ob.query)
+			mergeBody(&out.Operations[i], ob.body)
 			continue
 		}
 		if len(out.Operations) >= MaxHAROperations {
@@ -154,6 +161,7 @@ func MergeOperations(existing, found []model.Operation) ([]model.Operation, int,
 				// A parameter a front end was seen sending exists, whichever
 				// source first described the route.
 				addQueryParams(&out[i], queryParamNames(f))
+				mergeBody(&out[i], f.Body)
 				matched = true
 				corroborated++
 				break

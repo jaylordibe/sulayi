@@ -185,16 +185,6 @@ func TestPathItemParametersApplyToEveryOperation(t *testing.T) {
 	}
 }
 
-// Half-parsing a format we do not properly support would produce a confidently
-// wrong attack surface.
-func TestSwagger2IsRefused(t *testing.T) {
-	_, err := Parse([]byte(`{"swagger":"2.0","info":{"title":"t","version":"1"},"paths":{}}`),
-		"https://x.test", model.Source{})
-	if err == nil || !strings.Contains(err.Error(), "Swagger 2.0") {
-		t.Fatalf("error = %v, want a Swagger 2.0 refusal", err)
-	}
-}
-
 func TestYAMLDocumentsAreAccepted(t *testing.T) {
 	doc := "openapi: 3.0.0\ninfo:\n  title: t\n  version: '1'\npaths:\n  /a:\n    get:\n      security:\n        - bearer: []\n"
 	res, err := Parse([]byte(doc), "https://x.test", model.Source{})

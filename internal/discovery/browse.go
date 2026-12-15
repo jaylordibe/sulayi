@@ -69,6 +69,10 @@ type Exchange struct {
 	Status       int
 	ContentType  string
 	Body         []byte
+	// RequestContentType and RequestBody are what the page sent. Only the
+	// body's shape is kept.
+	RequestContentType string
+	RequestBody        []byte
 }
 
 // Record notes one request a page made.
@@ -81,6 +85,9 @@ type Exchange struct {
 // in a recording.
 func (r *Recorder) Record(ex Exchange) {
 	ob, v := r.obs.observe(ex.Method, ex.URL)
+	if v == observedKept && ex.ResourceType != "Document" {
+		ob.body = bodyShape(ex.RequestContentType, ex.RequestBody)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seen++
@@ -111,6 +118,7 @@ func (r *Recorder) Record(ex Exchange) {
 	}
 	if op, ok := r.ops[id]; ok {
 		addQueryParams(op, ob.query)
+		mergeBody(op, ob.body)
 		return
 	}
 	if len(r.ops) >= MaxBrowserOperations {

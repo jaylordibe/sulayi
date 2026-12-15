@@ -22,17 +22,17 @@ func mustPolicy(t *testing.T, entries []Entry, allowPrivate bool) *Policy {
 // demanded it.
 func TestDefaultDeniesLoopback(t *testing.T) {
 	p := mustPolicy(t, []Entry{{Host: "localhost", Ports: []int{3000}}}, false)
-	if d := p.CheckAddr(netip.MustParseAddr("127.0.0.1")); d.Allowed {
+	if d := p.checkAddr(netip.MustParseAddr("127.0.0.1"), p.allowPrivate); d.Allowed {
 		t.Fatalf("loopback allowed by default: %s", d.Reason)
 	}
-	if d := p.CheckAddr(netip.MustParseAddr("::1")); d.Allowed {
+	if d := p.checkAddr(netip.MustParseAddr("::1"), p.allowPrivate); d.Allowed {
 		t.Fatalf("IPv6 loopback allowed by default: %s", d.Reason)
 	}
 }
 
 func TestAllowPrivatePermitsLoopback(t *testing.T) {
 	p := mustPolicy(t, []Entry{{Host: "localhost", Ports: []int{3000}}}, true)
-	if d := p.CheckAddr(netip.MustParseAddr("127.0.0.1")); !d.Allowed {
+	if d := p.checkAddr(netip.MustParseAddr("127.0.0.1"), p.allowPrivate); !d.Allowed {
 		t.Fatalf("loopback denied with allowPrivate: %s", d.Reason)
 	}
 }
@@ -47,7 +47,7 @@ func TestMetadataDeniedEvenWithPrivateAllowed(t *testing.T) {
 		"192.0.0.192",     // Oracle
 		"fd00:ec2::254",   // AWS over IPv6
 	} {
-		if d := p.CheckAddr(netip.MustParseAddr(addr)); d.Allowed {
+		if d := p.checkAddr(netip.MustParseAddr(addr), p.allowPrivate); d.Allowed {
 			t.Errorf("metadata address %s allowed: %s", addr, d.Reason)
 		}
 	}
@@ -57,7 +57,7 @@ func TestMetadataDeniedEvenWithPrivateAllowed(t *testing.T) {
 // as one.
 func TestIPv4MappedIPv6IsUnmapped(t *testing.T) {
 	p := mustPolicy(t, []Entry{{Host: "example.test"}}, true)
-	if d := p.CheckAddr(netip.MustParseAddr("::ffff:169.254.169.254")); d.Allowed {
+	if d := p.checkAddr(netip.MustParseAddr("::ffff:169.254.169.254"), p.allowPrivate); d.Allowed {
 		t.Fatalf("IPv4-mapped metadata address allowed: %s", d.Reason)
 	}
 }
@@ -71,7 +71,7 @@ func TestTransitionRangesDenied(t *testing.T) {
 		"2002:a9fe:a9fe::1",  // 6to4
 		"2001:0:1::1",        // Teredo
 	} {
-		if d := p.CheckAddr(netip.MustParseAddr(addr)); d.Allowed {
+		if d := p.checkAddr(netip.MustParseAddr(addr), p.allowPrivate); d.Allowed {
 			t.Errorf("transition address %s allowed: %s", addr, d.Reason)
 		}
 	}
@@ -81,7 +81,7 @@ func TestTransitionRangesDenied(t *testing.T) {
 func TestUnspecifiedAddressDenied(t *testing.T) {
 	p := mustPolicy(t, []Entry{{Host: "example.test"}}, false)
 	for _, addr := range []string{"0.0.0.0", "::"} {
-		if d := p.CheckAddr(netip.MustParseAddr(addr)); d.Allowed {
+		if d := p.checkAddr(netip.MustParseAddr(addr), p.allowPrivate); d.Allowed {
 			t.Errorf("unspecified address %s allowed: %s", addr, d.Reason)
 		}
 	}
@@ -216,7 +216,7 @@ func TestConcurrentCheckURLIsSafe(t *testing.T) {
 			for j := 0; j < 200; j++ {
 				p.CheckURL(fmt.Sprintf("https://out-%d-%d.example.net/", n, j))
 				p.CheckURL("https://api.example.com/ok")
-				p.CheckAddr(netip.MustParseAddr("93.184.216.34"))
+				p.checkAddr(netip.MustParseAddr("93.184.216.34"), p.allowPrivate)
 			}
 		}(i)
 	}
@@ -299,5 +299,39 @@ func TestPathPrefixCannotBeEscaped(t *testing.T) {
 		if p.CheckURL(escape).Allowed {
 			t.Errorf("%s allowed; it leaves the /api subtree", escape)
 		}
+	}
+}
+
+// D13: private addressing covers the target and hosts named exactly, never a
+// host matched only by a wildcard. An in-scope public name whose DNS points
+// into the operator's network is refused.
+func TestPrivateAddressesOnlyForExactlyListedHosts(t *testing.T) {
+	p, err := New([]Entry{{Host: "localhost"}, {Host: "auth.example.com"}, {Host: "*.cdn.example.com"}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := netip.MustParseAddr("10.0.0.7")
+	if d := p.CheckDial("localhost", netip.MustParseAddr("127.0.0.1")); !d.Allowed {
+		t.Errorf("target loopback refused: %s", d.Reason)
+	}
+	if d := p.CheckDial("AUTH.example.com.", private); !d.Allowed {
+		t.Errorf("an exactly listed host was refused a private address: %s", d.Reason)
+	}
+	d := p.CheckDial("evil.cdn.example.com", private)
+	if d.Allowed {
+		t.Fatal("a wildcard-matched host reached a private address")
+	}
+	if !strings.Contains(d.Reason, "wildcard") {
+		t.Errorf("reason does not say why: %s", d.Reason)
+	}
+	if d := p.CheckDial("evil.cdn.example.com", netip.MustParseAddr("93.184.216.34")); !d.Allowed {
+		t.Errorf("a wildcard-matched host was refused a public address: %s", d.Reason)
+	}
+	if d := p.CheckDial("localhost", netip.MustParseAddr("169.254.169.254")); d.Allowed {
+		t.Error("metadata reachable through the target")
+	}
+	off, _ := New([]Entry{{Host: "app.example.com"}}, false)
+	if d := off.CheckDial("app.example.com", private); d.Allowed {
+		t.Error("private address permitted with private addressing off")
 	}
 }

@@ -91,6 +91,10 @@ same address; DNS names that resolve to loopback.
 - Private, loopback, link-local, unique-local, multicast and unspecified ranges are denied
   unless the operator opts in, which local assessment does deliberately rather than
   accidentally. **TESTED** (`scope.TestDefaultDeniesLoopback`).
+- Opting in covers the target and hosts listed exactly in `scope.include`, never a host
+  matched only by a wildcard: the operator never saw that name, and whoever controls its
+  DNS could otherwise point it into the operator's network. **TESTED**
+  (`scope.TestPrivateAddressesOnlyForExactlyListedHosts`).
 - Out-of-scope hosts discovered during an assessment are **recorded, never contacted**.
   **TESTED** (`scope.TestOutOfScopeHostsAreRecordedNotContacted`).
 - The convenience that enables private addressing for a loopback target parses the host as
@@ -192,9 +196,20 @@ which for one reference application are fetched from the target itself:
   the offending document, control characters and ANSI escapes included, which would
   otherwise reach the operator's terminal through the CLI's error path.
   **IMPLEMENTED**.
-- Swagger 2.0 is **refused** rather than half-parsed, because a partially understood
-  document produces a confidently wrong attack surface. **TESTED**
-  (`openapi.TestSwagger2IsRefused`).
+- Swagger 2.0 is **converted** into the 3.x shape and parsed by the same code under the
+  same limits, rather than parsed by a second front end; its host is replaced by the
+  target's like a 3.x server URL. **TESTED** (`openapi.TestSwagger2IsConverted`).
+- References are resolved by one bounded resolver: only local pointers, cycles cut,
+  nesting bounded, schema conversions memoised, and every converted element charged to
+  one work budget per document under a deadline that covers the whole conversion. A
+  document that multiplies work through references — whole path items, request bodies,
+  Swagger `consumes`, `allOf` merges — is refused, not half-read
+  ([ADR-0027](../adr/0027-request-shapes-in-the-surface-model.md)). **TESTED**
+  (`openapi.TestReferenceAmplificationIsBounded`, `openapi.TestReferenceCyclesAreCut`,
+  `openapi.TestSchemaFanOutIsBounded`, `openapi.TestExternalSchemaRefsAreRefused`).
+- A malformed `security` value is unstated, never "public", so a typo cannot switch off
+  the missing-authentication check for a route. **TESTED**
+  (`openapi.TestMalformedSecurityIsUnstatedNotPublic`).
 - All target-controlled strings have C0/C1 control characters stripped and are
   length-bounded before they can reach a terminal or a report, so a hostile document
   cannot rewrite an operator's screen with ANSI escapes. **TESTED**
@@ -220,8 +235,19 @@ The most likely real-world harm from this tool is not a broken scan — it is a 
   deny-list alone would miss exactly the credentials an assessment causes to exist.
   **TESTED** (`redact.TestRuntimeCredentialsAreLearned`,
   `TestBearerTokenValueIsLearnedWithoutScheme`).
-- Registered secrets are matched in base64 and percent-encoded forms as well as raw.
-  **TESTED** (`redact.TestEncodedFormsAreRedacted`).
+- Registered secrets are matched in base64 (padded, unpadded and URL-safe) and
+  percent-encoded forms as well as raw. **TESTED** (`redact.TestEncodedFormsAreRedacted`,
+  `redact.TestRegisteredSecretsAreCaughtInURLSafeBase64`).
+- JSON values under keys that name a secret — password, token, secret, API key, card
+  number, their compound forms such as `refreshToken` or `aws_secret_access_key` — are
+  replaced, lexically, so a body cut at the evidence limit is still covered (including
+  the string the cut landed in) and evidence keeps its member order. Payment card numbers
+  (issuer prefix and Luhn) are redacted in text and JSON strings; a bare JSON number is
+  kept as the identifier it is. **TESTED** (`redact.TestJSONValuesUnderSecretKeysAreRedacted`,
+  `redact.TestTruncatedJSONIsRedacted`, `redact.TestMoreSecretKeyForms`,
+  `redact.TestCardNumbersAreRedactedButIdsAndTimestampsAreNot`). **Residual:** an
+  object or array value under a sensitive key, JSON embedded in a JSON string, and keys
+  with spaces or brackets are not covered by key; value-based redaction still applies.
 - Credentials are learned from every substantial whitespace-delimited field of an
   authentication header, not by guessing where a scheme prefix ends. A fixed prefix
   heuristic misses long schemes such as `SharedAccessSignature`, leaving the token
@@ -1288,9 +1314,12 @@ beyond the target. See [ADR-0021](../adr/0021-surface-without-a-specification.md
 - **An SPA fallback is not a route.** A target that answers unknown paths like a
   real page is fingerprinted first, and no such answer becomes an operation.
   **TESTED** (`discovery.TestCrawlIgnoresTheSPAFallback`).
-- **A HAR is discovery input, never permission.** Only each entry's method and URL
-  are decoded; headers, cookies, bodies, responses and query strings are never read
-  into memory. Off-origin, asset and token-bearing entries are left out. Nothing is
+- **A HAR is discovery input, never permission.** Only each entry's method, URL and
+  request body are decoded; headers, cookies and responses are never read into memory,
+  and of the query string only parameter names are kept. A body is reduced at once to
+  its shape — property names and JSON types — and no value is kept; a key that reads as
+  data drops every key of its object ([ADR-0027](../adr/0027-request-shapes-in-the-surface-model.md),
+  `discovery.TestBodyShapeKeepsNamesAndTypesNeverValues`, `discovery.TestBodyShapeDropsDataKeys`). Off-origin, asset and token-bearing entries are left out. Nothing is
   replayed, nothing from the file is stored, and every operation it yields is
   planned and gated like one from a specification — a recorded POST is not sent
   under `standard`. **TESTED** (`discovery.TestHARYieldsOperationsAndNothingElse`,

@@ -1543,7 +1543,10 @@ func TestSinglePageFallbackAtAWellKnownPathIsAnAbsence(t *testing.T) {
 		wantStopped             bool
 	}{
 		{"html fallback", "text/html; charset=UTF-8", "<!doctype html><html><body>app</body></html>", false},
-		{"malformed json", "application/json", `{"openapi": "3.0.3", "paths": `, true},
+		// A malformed document at a guessed path no longer stops a run that has
+		// another source (D6): the recording supplies the surface and the
+		// report records the unusable document.
+		{"malformed json", "application/json", `{"openapi": "3.0.3", "paths": `, false},
 		{"valid document served as html", "text/html; charset=utf-8",
 			`{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/api/items":{"get":{"security":[{"bearer":[]}]}}}}`, false},
 	} {
@@ -1573,12 +1576,16 @@ func TestSinglePageFallbackAtAWellKnownPathIsAnAbsence(t *testing.T) {
 				}
 			}
 			_, out, errOut := run(t, "attack", "--har", "app.har")
-			stopped := strings.Contains(errOut, "could not be parsed")
+			stopped := strings.Contains(errOut, "was served at a well-known path but could not be parsed")
 			if stopped != tc.wantStopped {
 				t.Fatalf("stopped on a parse failure = %v, want %v\n%s\n%s", stopped, tc.wantStopped, out, errOut)
 			}
 			if !tc.wantStopped {
 				surface, _ := latestReport(t)["surface"].(map[string]any)
+				warnings, _ := json.Marshal(surface["warnings"])
+				if reported := strings.Contains(string(warnings), "could not be parsed"); reported != (tc.name == "malformed json") {
+					t.Errorf("unusable document reported = %v\n%s", reported, warnings)
+				}
 				want := tc.name == "valid document served as html"
 				if got, _ := surface["specDerived"].(bool); got != want {
 					t.Errorf("specDerived = %v, want %v\n%s\n%s", got, want, out, errOut)

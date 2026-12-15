@@ -217,7 +217,13 @@ func (br *browserRelay) skipped(rawURL string) bool {
 }
 
 func (br *browserRelay) relay(ctx context.Context, r browser.Request) (browser.Response, error) {
-	ex := discovery.Exchange{Method: r.Method, URL: r.URL, ResourceType: r.ResourceType}
+	ex := discovery.Exchange{Method: r.Method, URL: r.URL, ResourceType: r.ResourceType,
+		RequestBody: []byte(r.PostData)}
+	for k, v := range r.Header {
+		if strings.EqualFold(k, "Content-Type") {
+			ex.RequestContentType = v
+		}
+	}
 	defer func() { br.rec.Record(ex) }()
 
 	if unfetched(r) {

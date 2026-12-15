@@ -126,9 +126,11 @@ type Scope struct {
 	// Include lists additional allowed endpoints. The target's own origin is
 	// always included.
 	Include []ScopeEntry `yaml:"include"`
-	// AllowPrivateAddresses permits loopback and RFC1918 addresses. Assessing a
-	// local application requires this, and requiring it to be stated makes the
-	// decision deliberate rather than accidental.
+	// AllowPrivateAddresses permits loopback and RFC1918 addresses for the
+	// target and for hosts listed exactly in Include — never for a host matched
+	// only by a wildcard (ADR-0027, D13). Assessing a local application
+	// requires this, and requiring it to be stated makes the decision
+	// deliberate rather than accidental.
 	AllowPrivateAddresses bool `yaml:"allowPrivateAddresses"`
 }
 
