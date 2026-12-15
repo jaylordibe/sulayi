@@ -143,8 +143,11 @@ type Control struct {
 	// was established.
 	sess     session
 	signedIn bool
-	reauths  int
-	windows  []Window
+	// sessGen changes whenever sess is replaced, so a response to a request
+	// sent under one session cannot write its cookies into the next (D11).
+	sessGen uint64
+	reauths int
+	windows []Window
 	// selfID is the identity's own id, read from the canary's response when
 	// liveness.self is configured.
 	selfID string
@@ -226,10 +229,18 @@ func (c *Control) hasCredentialLocked() bool {
 // returning a shared map would let one goroutine's request mutate another's, and
 // would let a credential outlive the request it was built for.
 func (c *Control) Headers() map[string][]string {
+	h, _ := c.sessionHeaders()
+	return h
+}
+
+// sessionHeaders returns the identity's credential headers and, for a login
+// identity holding a cookie session, the callback that keeps that session's
+// cookies current, both read under one lock so they describe the same session.
+func (c *Control) sessionHeaders() (map[string][]string, func([]string)) {
 	if c.id.Auth.Scheme == SchemeLogin {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		return c.sess.headers(c.id.Auth.Login)
+		return c.sess.headers(c.id.Auth.Login), c.cookieUpdaterLocked()
 	}
 	h := make(map[string][]string, 1)
 	switch c.id.Auth.Scheme {
@@ -238,7 +249,7 @@ func (c *Control) Headers() map[string][]string {
 	case SchemeAPIKey:
 		h[c.id.Auth.Header] = []string{c.id.Auth.ValuePrefix + c.secret.Expose()}
 	}
-	return h
+	return h, nil
 }
 
 // Usable reports whether an authenticated request may be attempted, and why not
@@ -300,13 +311,47 @@ func (c *Control) DoWithBody(
 		copy(cp, v)
 		header[k] = cp
 	}
-	for k, v := range c.Headers() {
+	sh, onSetCookie := c.sessionHeaders()
+	for k, v := range sh {
 		header[k] = v
 	}
 	return c.client.Do(ctx, httpx.Request{
 		Method: method, URL: url, Header: header, Body: body,
-		Identity: c.ID(), BoundOrigin: c.baseURL,
+		Identity: c.ID(), BoundOrigin: c.baseURL, OnSetCookie: onSetCookie,
 	})
+}
+
+// cookieUpdaterLocked returns how a response's cookies reach the session the
+// identity holds now, or nil when it holds no cookie session (D11). c.mu is
+// held.
+//
+// Frameworks rotate session and CSRF cookies on later responses — Laravel
+// reissues both on every one. A session that kept only the cookies its login
+// set would go on sending values the target has replaced, look expired, and
+// re-authenticate until its budget ran out. So the identity takes in what its
+// own origin sets, as a browser would: a new value replaces the old, an
+// expired cookie is dropped, and the CSRF header follows its cookie. The
+// client calls it only for a request bound to that origin.
+func (c *Control) cookieUpdaterLocked() func([]string) {
+	if c.id.Auth.Login == nil || len(c.sess.cookies) == 0 {
+		// No session yet, or a bearer one: cookies the target sets are not
+		// its credential.
+		return nil
+	}
+	gen := c.sessGen
+	return func(values []string) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.sessGen != gen {
+			// The identity signed in again while this request was in flight;
+			// what the old session's response set does not belong in the new one.
+			return
+		}
+		collectCookies(c.sess.cookies, values, c.red)
+		if l := c.id.Auth.Login; l.CSRF != nil {
+			c.sess.csrf = csrfValue(c.sess.cookies, l.CSRF.Cookie, c.red)
+		}
+	}
 }
 
 // Relay sends a request a browser page made, as this identity: the identity's
@@ -319,12 +364,13 @@ func (c *Control) Relay(ctx context.Context, method, url string, extra map[strin
 		copy(cp, v)
 		header[k] = cp
 	}
-	for k, v := range c.Headers() {
+	sh, onSetCookie := c.sessionHeaders()
+	for k, v := range sh {
 		header[k] = v
 	}
 	return c.client.Relay(ctx, httpx.Request{
 		Method: method, URL: url, Header: header,
-		Identity: c.ID(), BoundOrigin: c.baseURL,
+		Identity: c.ID(), BoundOrigin: c.baseURL, OnSetCookie: onSetCookie,
 	})
 }
 
@@ -426,6 +472,7 @@ func (c *Control) probe(ctx context.Context) LivenessState {
 	}
 	c.mu.Lock()
 	c.sess = sess
+	c.sessGen++
 	c.mu.Unlock()
 
 	// The new session counts only once the canary accepts it.
@@ -576,6 +623,7 @@ func (s *Set) SignIn(ctx context.Context) {
 			c.problem = err.Error()
 		} else {
 			c.sess = sess
+			c.sessGen++
 			c.signedIn = true
 			c.problem = ""
 		}

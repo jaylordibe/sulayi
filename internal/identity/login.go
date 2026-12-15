@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jaylordibe/sulayi/internal/httpx"
 	"github.com/jaylordibe/sulayi/internal/jsonpointer"
@@ -374,7 +375,7 @@ func collectCookies(into map[string]string, setCookies []string, red *redact.Red
 		if err != nil || ck.Name == "" {
 			continue
 		}
-		if ck.MaxAge < 0 || ck.Value == "" {
+		if ck.MaxAge < 0 || ck.Value == "" || (ck.MaxAge == 0 && !ck.Expires.IsZero() && ck.Expires.Before(time.Now())) {
 			delete(into, ck.Name)
 			continue
 		}

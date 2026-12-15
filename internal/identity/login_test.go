@@ -535,3 +535,90 @@ func TestLoginValidation(t *testing.T) {
 		t.Error("a login identity with a static credential was accepted")
 	}
 }
+
+// D11: a target that rotates its session cookie on every response, as Laravel
+// does, accepts only the cookie it set last. The identity must send that one,
+// and the CSRF header must follow the CSRF cookie, or every request after the
+// first looks like an expired session.
+func TestRotatedCookiesAreTakenIn(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		current string
+		seq     int
+		logins  atomic.Int64
+	)
+	rotate := func(w http.ResponseWriter) {
+		seq++
+		current = fmt.Sprintf("rotated-session-%d-value", seq)
+		http.SetCookie(w, &http.Cookie{Name: "app_session", Value: current, Path: "/"})
+		http.SetCookie(w, &http.Cookie{Name: "XSRF-TOKEN", Value: url.QueryEscape(fmt.Sprintf("csrf/%d", seq)), Path: "/"})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		logins.Add(1)
+		mu.Lock()
+		defer mu.Unlock()
+		rotate(w)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/api/me", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		ck, _ := r.Cookie("app_session")
+		if ck == nil || ck.Value != current || r.Header.Get("X-XSRF-TOKEN") != fmt.Sprintf("csrf/%d", seq) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		rotate(w)
+		_, _ = w.Write([]byte(`{"id":1}`))
+	})
+	l := &Login{
+		Path: "/login", Form: true, Fields: credentialFields(),
+		Session: Session{Cookies: true},
+		CSRF:    &CSRF{Cookie: "XSRF-TOKEN", Header: "X-XSRF-TOKEN"},
+	}
+	h := newLoginHarness(t, mux, l, true)
+	for i := 0; i < 4; i++ {
+		ex, err := h.ctl.Do(context.Background(), "GET", h.srv.URL+"/api/me", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ex.Response == nil || ex.Response.Status != http.StatusOK {
+			t.Fatalf("request %d: the rotated session was not sent: %+v", i+1, ex.Response)
+		}
+	}
+	if n := logins.Load(); n != 1 {
+		t.Errorf("signed in %d times, want 1", n)
+	}
+	// The rotated values are secrets and are registered as they arrive.
+	mu.Lock()
+	last := current
+	mu.Unlock()
+	if strings.Contains(h.red.String(last), last) {
+		t.Error("a rotated session cookie was not registered with the redactor")
+	}
+}
+
+// A response from a session the identity has since replaced does not write its
+// cookies into the new session.
+func TestCookiesFromAReplacedSessionAreIgnored(t *testing.T) {
+	app := newLoginApp()
+	l := &Login{
+		Path: "/login", Form: true, Fields: credentialFields(),
+		Preflight: &Preflight{Path: "/csrf"},
+		Session:   Session{Cookies: true},
+		CSRF:      &CSRF{Cookie: "XSRF-TOKEN", Header: "X-XSRF-TOKEN"},
+	}
+	h := newLoginHarness(t, app.cookieHandler(), l, true)
+	_, update := h.ctl.sessionHeaders()
+	if update == nil {
+		t.Fatal("a cookie session has no updater")
+	}
+	h.ctl.mu.Lock()
+	h.ctl.sessGen++ // what signing in again does
+	h.ctl.mu.Unlock()
+	update([]string{"app_session=stale-value-from-old-session; Path=/"})
+	if strings.Contains(strings.Join(h.ctl.Headers()["Cookie"], ""), "stale-value-from-old-session") {
+		t.Error("a replaced session's cookie entered the current one")
+	}
+}

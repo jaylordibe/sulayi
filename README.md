@@ -483,6 +483,7 @@ as you list them.
 |---|---|
 | [Architecture](docs/architecture.md) | pipeline, packages and boundaries |
 | [Threat model](docs/security/threat-model.md) | Sulayi's own attack surface, each control tied to a test |
+| [Weakness classes](docs/coverage.md) | every class a report accounts for, its standards and the checks that assess it |
 | [Architecture decisions](docs/adr/) | every consequential decision and the alternatives rejected |
 | [External engines](docs/engines/README.md) | Nuclei, ZAP and source analysis: configuration and status |
 | [Writing an adapter](docs/adapters/contract.md) | the adapter contract, in any language |

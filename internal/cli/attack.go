@@ -34,6 +34,7 @@ import (
 	"github.com/jaylordibe/sulayi/internal/record"
 	"github.com/jaylordibe/sulayi/internal/redact"
 	"github.com/jaylordibe/sulayi/internal/report"
+	"github.com/jaylordibe/sulayi/internal/resource"
 	"github.com/jaylordibe/sulayi/internal/scanner"
 	"github.com/jaylordibe/sulayi/internal/scanner/nuclei"
 	"github.com/jaylordibe/sulayi/internal/scanner/sast"
@@ -647,23 +648,7 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 
 	fixtures := append(cfg.ResourceFixtures(), record.Fixtures(created, surface.Operations, rules, identities)...)
 
-	inj := check.Injection{Client: client, Control: identities.Primary(), Resources: fixtures, Now: now}
-	checks := []engine.Check{
-		check.AuthRequired{
-			Client:         client,
-			Signals:        signals,
-			BaselineProbes: 2,
-			Resources:      fixtures,
-			Control:        identities.Primary(),
-			Now:            now,
-		},
-		check.SQLInjection{Injection: inj},
-		check.ReflectedXSS{Injection: inj},
-		check.TemplateInjection{Injection: inj},
-		check.OpenRedirect{Injection: inj},
-		check.StackTrace{Injection: inj},
-		check.CORSCredentialed{Injection: inj},
-	}
+	checks := nativeChecks(client, signals, fixtures, identities.Primary(), now)
 	// A verification run keeps only the check its recipe names.
 	if f != nil {
 		kept := checks[:0]
@@ -674,8 +659,7 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 		}
 		checks = kept
 	}
-	var ownerCheck, roleCheck engine.ResourceCheck = check.CrossOwner{Signals: signals, Now: now},
-		check.CrossRole{Signals: signals, Now: now}
+	ownerCheck, roleCheck := resourceChecks(signals, now)
 	if f != nil && !strings.HasPrefix(f.recipe.CheckID, "cross-owner-") {
 		ownerCheck = nil
 	}
@@ -1189,4 +1173,32 @@ func inferFromNavigation(ops []model.Operation) ([]model.Operation, int) {
 		}
 	}
 	return out, n
+}
+
+// nativeChecks are the operation checks every assessment registers. A check
+// added here must be in the weakness-class catalogue; a test reads this list.
+func nativeChecks(client *httpx.Client, signals outcome.Signals, fixtures []resource.Fixture,
+	control *identity.Control, now func() time.Time) []engine.Check {
+	inj := check.Injection{Client: client, Control: control, Resources: fixtures, Now: now}
+	return []engine.Check{
+		check.AuthRequired{
+			Client:         client,
+			Signals:        signals,
+			BaselineProbes: 2,
+			Resources:      fixtures,
+			Control:        control,
+			Now:            now,
+		},
+		check.SQLInjection{Injection: inj},
+		check.ReflectedXSS{Injection: inj},
+		check.TemplateInjection{Injection: inj},
+		check.OpenRedirect{Injection: inj},
+		check.StackTrace{Injection: inj},
+		check.CORSCredentialed{Injection: inj},
+	}
+}
+
+// resourceChecks are the cross-owner and cross-role checks.
+func resourceChecks(signals outcome.Signals, now func() time.Time) (owner, role engine.ResourceCheck) {
+	return check.CrossOwner{Signals: signals, Now: now}, check.CrossRole{Signals: signals, Now: now}
 }

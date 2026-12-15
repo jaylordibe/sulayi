@@ -30,8 +30,10 @@ This should be one new file plus one fixture, and nothing else.
 1. Add `internal/check/yourcheck.go` implementing the `engine.Check` contract:
    `Metadata`, `RequiredProfile`, `Applicable`, `Run`.
 2. Register it in `internal/cli/attack.go`.
-3. Declare the weakness classes it covers in `assessedClasses` in
-   `internal/engine/engine.go`, so `classesNotAssessed` stays truthful.
+3. Add its id to the weakness classes it covers in `internal/catalog/catalog.go`, with what
+   it leaves out, so `classesNotAssessed` stays truthful, then regenerate
+   [docs/coverage.md](docs/coverage.md) with `go test ./internal/catalog -update`. A test
+   fails until both are done.
 4. Add **paired** fixtures in `evals/`: a known-vulnerable case that must be detected and
    at least one known-secure case that must not be reported.
 

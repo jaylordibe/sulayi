@@ -33,6 +33,9 @@ type notesApp struct {
 	// might; catchAll answers every unknown path with the same page, as a
 	// single-page application's fallback does.
 	moved, catchAll bool
+	// escapeQ escapes q alone while tag stays reflected, to model fixing one
+	// of two vulnerable inputs.
+	escapeQ bool
 
 	mu       sync.Mutex
 	notes    map[string]map[string]any
@@ -81,7 +84,7 @@ func (a *notesApp) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		who, role := a.caller(r)
 		a.mu.Lock()
-		vulnerable, moved, catchAll := a.vulnerable, a.moved, a.catchAll
+		vulnerable, moved, catchAll, escapeQ := a.vulnerable, a.moved, a.catchAll, a.escapeQ
 		a.mu.Unlock()
 		known := strings.HasPrefix(r.URL.Path, "/api/notes") || r.URL.Path == "/api/me" ||
 			strings.HasPrefix(r.URL.Path, "/api/admin")
@@ -114,12 +117,15 @@ func (a *notesApp) handler() http.Handler {
 		}
 		switch {
 		case r.URL.Path == "/api/notes/search" && r.Method == http.MethodGet:
-			q := r.URL.Query().Get("q")
-			if !vulnerable {
+			q, tag := r.URL.Query().Get("q"), r.URL.Query().Get("tag")
+			if !vulnerable || escapeQ {
 				q = html.EscapeString(q)
 			}
+			if !vulnerable {
+				tag = html.EscapeString(tag)
+			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = fmt.Fprintf(w, "<html><body><p>Notes matching %s</p></body></html>", q)
+			_, _ = fmt.Fprintf(w, "<html><body><p>Notes matching %s tagged %s</p></body></html>", q, tag)
 		case r.URL.Path == "/api/me" && r.Method == http.MethodGet:
 			_, _ = fmt.Fprintf(w, `{"id":%q,"role":%q}`, who, role)
 		case r.URL.Path == "/api/admin/stats" && r.Method == http.MethodGet:
@@ -190,7 +196,7 @@ const notesSpec = `{"openapi":"3.0.3","info":{"title":"notes","version":"1"},
   "/api/admin/reset":{"post":{}},
   "/api/admin/logout":{"get":{}},
   "/api/notes/count":{"get":{}},
-  "/api/notes/search":{"get":{"parameters":[{"name":"q","in":"query"}]}},
+  "/api/notes/search":{"get":{"parameters":[{"name":"q","in":"query"},{"name":"tag","in":"query"}]}},
   "/api/notes":{"post":{}},
   "/api/notes/{noteId}":{"parameters":[{"name":"noteId","in":"path","required":true,"schema":{"type":"string"}}],
     "get":{},"delete":{}}}}`

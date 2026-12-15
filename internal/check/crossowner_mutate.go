@@ -3,6 +3,8 @@ package check
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/jaylordibe/sulayi/internal/httpx"
@@ -77,6 +79,30 @@ func (c CrossOwner) runMutation(ctx context.Context, p ResourcePlan) Result {
 	}
 
 	// Step 2: the unauthorized write.
+	// A PUT replaces the whole resource: if the non-owner's lands, every field
+	// it did not carry may be gone, and writing back only the fields it set
+	// would not restore them (D12). So the owner's full representation is
+	// read first, unredacted and in memory only, and a PUT whose resource
+	// cannot be snapshotted is not sent.
+	var snapshot map[string]any
+	if strings.EqualFold(p.Operation.Method, "PUT") {
+		doc, err := c.snapshot(ctx, p, &uses)
+		if err != nil {
+			cause := model.CauseNoOracle
+			if httpx.NotSent(err) {
+				cause = transportCause(err)
+			}
+			return block(cause, "the owner's full representation of the resource could not be read, so a "+
+				"PUT that landed could not be undone and none was sent: "+summarize(err))
+		}
+		var ok bool
+		if snapshot, ok = restorable(doc, p.Operation, p.Fixture.Mutation.Values); !ok {
+			return block(model.CauseNoOracle, "a PUT replaces the whole resource, and no request schema "+
+				"declares writable properties holding the mutated fields, so it is not known what a "+
+				"restoration may write back; a write that could not be undone was not sent")
+		}
+	}
+
 	attackerEx, writeErr := p.Attacker.DoWithBody(ctx, p.Operation.Method, p.URL, map[string][]string{
 		"Accept":        {"application/json, */*"},
 		"Content-Type":  {"application/json"},
@@ -162,7 +188,7 @@ func (c CrossOwner) runMutation(ctx context.Context, p ResourcePlan) Result {
 
 	// The owner's view changed. Restore it if we can, and say what happened
 	// either way.
-	restore := c.restore(post, p, applied, &exchanges, &uses)
+	restore := c.restore(post, p, applied, snapshot, &exchanges, &uses)
 
 	if p.Fixture.CrossOwnerAccess == resource.CrossOwnerAllowed {
 		return Result{
@@ -249,6 +275,7 @@ func (c CrossOwner) restore(
 	ctx context.Context,
 	p ResourcePlan,
 	applied mutationResult,
+	snapshot map[string]any,
 	exchanges *[]model.Exchange,
 	uses *[]ControlUse,
 ) restoreOutcome {
@@ -261,6 +288,9 @@ func (c CrossOwner) restore(
 		}
 	}
 	body, err := mutationBody(applied.Before)
+	if snapshot != nil {
+		body, err = mutationBody(snapshot)
+	}
 	if err != nil {
 		return restoreOutcome{
 			detail:      "The original values could not be encoded, so the resource is left modified.",
@@ -298,6 +328,18 @@ func (c CrossOwner) restore(
 		}
 	}
 	back := valuesPresent(verifyEx.Response, applied.Before)
+	if back && snapshot != nil {
+		// The changed fields are back; a PUT must also have brought back the
+		// fields it would have dropped. Compared on an unredacted read, since
+		// evidence masks the very values a comparison needs.
+		now, nerr := c.snapshot(ctx, p, uses)
+		if nerr == nil {
+			now, back = unwrapRepresentation(now, snapshot)
+			back = back && representationRestored(now, snapshot)
+		} else {
+			back = false
+		}
+	}
 	if !back {
 		return restoreOutcome{
 			detail: "Restoration was attempted as the owner but the original values are not back, so " +
@@ -310,4 +352,115 @@ func (c CrossOwner) restore(
 		detail: "The changed fields were restored to their original values as the owner, and the " +
 			"restoration was verified by re-reading the resource.",
 	}
+}
+
+// snapshot reads the owner's view of the resource whole and unredacted. It goes
+// through the owner's Relay — read-only in every profile, never evidence — and
+// is kept only for as long as the check runs.
+func (c CrossOwner) snapshot(ctx context.Context, p ResourcePlan, uses *[]ControlUse) (map[string]any, error) {
+	resp, err := p.Owner.Relay(ctx, p.ReadOperation.Method, p.ReadURL, probeHeaders())
+	*uses = append(*uses, ControlUse{IdentityID: p.Owner.ID(), At: c.now()})
+	if err != nil {
+		return nil, err
+	}
+	if outcome.Classify(&model.CapturedResponse{Status: resp.Status}, c.Signals).Outcome != model.OutcomeAllowed {
+		return nil, fmt.Errorf("the owner's read answered %d", resp.Status)
+	}
+	doc, ok := decodeObject(&model.CapturedResponse{Body: resp.Body})
+	if !ok {
+		return nil, fmt.Errorf("the owner's view of the resource is not a JSON object")
+	}
+	return doc, nil
+}
+
+// unwrapRepresentation returns the object that holds the changed fields: the
+// document itself, or the envelope findField found them in ({"data": {...}}
+// beside a "meta", say), since a PUT takes the resource and not its envelope.
+// It returns false when the changed fields are not all in one object, which a
+// write-back could not then be built from.
+func unwrapRepresentation(doc map[string]any, changed map[string]any) (map[string]any, bool) {
+	holds := func(m map[string]any) bool {
+		for k := range changed {
+			if _, ok := m[k]; !ok {
+				return false
+			}
+		}
+		return true
+	}
+	if holds(doc) {
+		return doc, true
+	}
+	for _, w := range []string{"data", "result", "item", "record", "attributes", "payload"} {
+		if inner, ok := doc[w].(map[string]any); ok && holds(inner) {
+			return inner, true
+		}
+	}
+	return nil, false
+}
+
+// representationRestored reports whether every field a restoration wrote back
+// holds its prior value again.
+func representationRestored(now, wrote map[string]any) bool {
+	for k, v := range wrote {
+		got, ok := now[k]
+		if !ok || canonical(got) != canonical(v) {
+			return false
+		}
+	}
+	return true
+}
+
+// restorable is what a restoring PUT would send: the resource inside the
+// owner's read, cut to the writable properties the operation's request schema
+// declares. It is false when there is no such schema, or when the result does
+// not carry every field the mutation sets, since a body that would not put
+// those back — or would send nothing — replaces the resource with something it
+// never was.
+func restorable(doc map[string]any, op model.Operation, mutation map[string]any) (map[string]any, bool) {
+	res, ok := unwrapRepresentation(doc, mutation)
+	if !ok {
+		return nil, false
+	}
+	res = writable(res, op)
+	if res == nil {
+		return nil, false
+	}
+	for k := range mutation {
+		if _, has := res[k]; !has {
+			return nil, false
+		}
+	}
+	return res, true
+}
+
+// writable keeps the properties the operation's request schema declares as
+// writable, so fields the server manages (an id, a timestamp) are not sent
+// back to an API that rejects them, and a comparison of what came back is not
+// thrown by a field the server rewrites. It is nil when no JSON request schema
+// declares properties.
+func writable(snapshot map[string]any, op model.Operation) map[string]any {
+	var props map[string]*model.Schema
+	if op.Body != nil {
+		media := make([]string, 0, len(op.Body.Content))
+		for m := range op.Body.Content {
+			media = append(media, m)
+		}
+		sort.Strings(media)
+		for _, m := range media {
+			if sc := op.Body.Content[m]; sc != nil && strings.Contains(m, "json") && len(sc.Properties) > 0 {
+				props = sc.Properties
+				break
+			}
+		}
+	}
+	if props == nil {
+		return nil
+	}
+	out := make(map[string]any, len(props))
+	for k, v := range snapshot {
+		if sc, ok := props[k]; ok && (sc == nil || !sc.ReadOnly) {
+			out[k] = v
+		}
+	}
+	return out
 }

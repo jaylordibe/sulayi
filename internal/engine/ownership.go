@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/jaylordibe/sulayi/internal/adapter"
+	"github.com/jaylordibe/sulayi/internal/catalog"
 	"github.com/jaylordibe/sulayi/internal/check"
 	"github.com/jaylordibe/sulayi/internal/identity"
 	"github.com/jaylordibe/sulayi/internal/model"
@@ -562,10 +563,7 @@ func ownershipFindings(findings []model.Finding) int {
 }
 
 // ownershipClasses are the weakness classes cross-owner work examines.
-var ownershipClasses = []string{
-	"CWE-284 broken access control (object level, BOLA/IDOR)",
-	"CWE-639 authorization bypass through user-controlled key",
-}
+var ownershipClasses = []string{catalog.Label("CWE-284"), catalog.Label("CWE-639")}
 
 // qualifyOwnershipClasses annotates the not-assessed list once cross-owner work
 // has actually run.

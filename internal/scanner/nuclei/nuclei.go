@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jaylordibe/sulayi/internal/catalog"
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/proc"
 	"github.com/jaylordibe/sulayi/internal/scanner"
@@ -49,7 +50,7 @@ func (Engine) Meta() scanner.Meta {
 		// capability is not the same as having covered it: see Normalize, which
 		// only reports coverage the run actually earned.
 		Capabilities: []scanner.Capability{
-			"CWE-1395 known vulnerable component or misconfiguration (CVE/technology templates)",
+			scanner.Capability(catalog.Label("CWE-1395")),
 		},
 		Unlocks: "known CVEs, misconfigurations and technology fingerprints, from templates you supply",
 		InstallHint: "Install Nuclei from https://github.com/projectdiscovery/nuclei and point " +

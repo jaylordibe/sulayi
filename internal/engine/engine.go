@@ -15,6 +15,7 @@ import (
 
 	"github.com/jaylordibe/sulayi/internal/access"
 	"github.com/jaylordibe/sulayi/internal/adapter"
+	"github.com/jaylordibe/sulayi/internal/catalog"
 	"github.com/jaylordibe/sulayi/internal/check"
 	"github.com/jaylordibe/sulayi/internal/discovery"
 	"github.com/jaylordibe/sulayi/internal/identity"
@@ -573,7 +574,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 			if out.Finding != nil {
 				f := *out.Finding
-				f.ID = findingID(meta.ID, j.op.ID)
+				f.ID = findingID(meta.ID, j.op.ID, f)
 				f.Recipe = &model.Recipe{CheckID: meta.ID, Operation: model.RecipeOperationOf(j.op)}
 				if len(f.EvidenceRefs) == 0 {
 					f.EvidenceRefs = refs
@@ -762,69 +763,39 @@ func sortResult(r *Result) {
 }
 
 // findingID builds a stable identifier so the same finding keeps its identity
-// across runs, which consumers rely on for deduplication.
-func findingID(checkID, operationID string) string {
-	return checkID + ":" + operationID
+// across runs, which consumers rely on for deduplication and `verify` relies
+// on to address it (D7).
+//
+// It is the check and the operation, then the identity that made the request
+// when it was not the anonymous caller, then the input the finding is about.
+// Two findings that differ in any of these are two findings: the same check
+// confirming injection in two parameters of one operation must not collapse
+// into one id, or fixing one would read as fixing both. A finding with neither
+// keeps the plain check:operation form it always had.
+func findingID(checkID, operationID string, f model.Finding) string {
+	id := checkID + ":" + operationID
+	if f.IdentityID != "" && f.IdentityID != model.AnonymousIdentity().ID {
+		id += ":" + f.IdentityID
+	}
+	if f.Parameter != "" {
+		id += ":" + f.Parameter
+	}
+	return id
 }
 
-// assessedClasses maps a check to the weakness classes it covers.
-var assessedClasses = map[string][]string{
-	check.AuthRequiredID: {"CWE-306"},
-	check.SQLInjectionID: {"CWE-89"},
-	check.ReflectedXSSID: {"CWE-79"},
-}
-
-// partlyAssessed qualifies a class a check covers only in part, so the list
-// says what was not looked at instead of dropping the class (ADR-0023).
-var partlyAssessed = map[string]string{
-	"CWE-89": " — assessed only in query and path parameters of GET operations; request bodies, " +
-		"headers and other methods were not tested",
-	"CWE-79": " — reflected only, in query and path parameters of GET operations; stored and " +
-		"DOM-based XSS and request bodies were not tested",
-}
-
-// notableClasses are weakness classes a reader of a security report will
-// reasonably assume were considered.
-var notableClasses = []string{
-	"CWE-284 broken access control (object level, BOLA/IDOR)",
-	"CWE-285 broken function-level authorization",
-	"CWE-639 authorization bypass through user-controlled key",
-	"CWE-89 SQL injection",
-	"CWE-79 cross-site scripting",
-	"CWE-918 server-side request forgery",
-	"CWE-22 path traversal",
-	"CWE-352 cross-site request forgery",
-	"CWE-770 missing rate limiting",
-	"CWE-915 mass assignment",
-	"business logic and workflow abuse",
-	"multi-tenant isolation",
-}
-
-// classesNotAssessed lists what nothing in this run looked at. A class counts
-// as looked at only when its check executed on at least one operation: a
-// check that was registered and then blocked by the profile, or that found
-// nothing to run on, assessed nothing.
+// classesNotAssessed lists what nothing in this run looked at, from the
+// weakness-class catalogue. A class counts as looked at only when a check
+// covering it executed on at least one operation: a check that was
+// registered and then blocked by the profile, or that found nothing to run
+// on, assessed nothing.
 func classesNotAssessed(coverage []model.CoverageEntry) []string {
-	covered := map[string]bool{}
+	executed := map[string]bool{}
 	for _, e := range coverage {
-		if e.Disposition != model.DispositionExecuted {
-			continue
-		}
-		for _, cls := range assessedClasses[e.CheckID] {
-			covered[cls] = true
+		if e.Disposition == model.DispositionExecuted {
+			executed[e.CheckID] = true
 		}
 	}
-	var out []string
-	for _, cls := range notableClasses {
-		key := strings.SplitN(cls, " ", 2)[0]
-		switch q, partial := partlyAssessed[key]; {
-		case !covered[key]:
-			out = append(out, cls)
-		case partial:
-			out = append(out, cls+q)
-		}
-	}
-	return out
+	return catalog.NotAssessed(executed)
 }
 
 // qualifyRoleClasses annotates function-level authorization once cross-role
@@ -842,7 +813,7 @@ func qualifyRoleClasses(classes []string, coverage []model.CoverageEntry) []stri
 	}
 	out := make([]string, 0, len(classes))
 	for _, c := range classes {
-		if strings.HasPrefix(c, "CWE-285 ") {
+		if c == catalog.Label("CWE-285") {
 			c += fmt.Sprintf(" — assessed only for the %d cross-role read(s) under access.roles; not for "+
 				"any other route, role or method", n)
 		}

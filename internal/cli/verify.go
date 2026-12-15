@@ -28,6 +28,10 @@ type focus struct {
 	recipe    model.Recipe
 	ofRun     string
 	ofFinding string
+	// parameter is the input the finding was about, when its check tests
+	// inputs one at a time (D7). Another input found vulnerable on the same
+	// operation is another finding, not this one reproduced.
+	parameter string
 }
 
 func newVerifyCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -96,9 +100,10 @@ type storedRun struct {
 		ID string `json:"id"`
 	} `json:"run"`
 	Findings []struct {
-		ID     string         `json:"id"`
-		Ref    string         `json:"ref"`
-		Recipe *report.Recipe `json:"recipe"`
+		ID        string         `json:"id"`
+		Ref       string         `json:"ref"`
+		Parameter string         `json:"parameter"`
+		Recipe    *report.Recipe `json:"recipe"`
 	} `json:"findings"`
 }
 
@@ -138,7 +143,8 @@ func findRecipe(outputDir, want, onlyRun string) (focus, error) {
 			}
 			if !ids[f.ID] {
 				ids[f.ID] = true
-				matches = append(matches, focus{recipe: f.Recipe.Model(), ofRun: r.Run.ID, ofFinding: f.ID})
+				matches = append(matches, focus{recipe: f.Recipe.Model(), ofRun: r.Run.ID, ofFinding: f.ID,
+					parameter: f.Parameter})
 			}
 		}
 		if len(matches) > 0 {
@@ -363,7 +369,7 @@ func (f *focus) verdict(res engine.Result) (engine.Verdict, string) {
 		return checkID == r.CheckID && opID == r.Operation.ID && (r.IdentityID == "" || identityID == r.IdentityID)
 	}
 	for _, fd := range res.Findings {
-		if matches(fd.CheckID, fd.OperationID, fd.IdentityID) {
+		if matches(fd.CheckID, fd.OperationID, fd.IdentityID) && (f.parameter == "" || fd.Parameter == f.parameter) {
 			return engine.VerdictReproduced, fmt.Sprintf("the check found it again (%s): %s", fd.State, fd.Actual)
 		}
 	}

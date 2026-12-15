@@ -229,3 +229,29 @@ func TestS5_TheRouteCheckAsksAsTheOwner(t *testing.T) {
 		t.Errorf("exit %d, want fixed (0)\n%s\n%s", code, out, errOut)
 	}
 }
+
+// D7: a finding is about one input. Fixing it while another input of the same
+// operation stays vulnerable is "fixed" for this finding; the other input is
+// another finding, not this one reproduced.
+func TestVerifyMatchesTheFindingsOwnInput(t *testing.T) {
+	app := newNotesApp(true)
+	doc, _ := runAuthz(t, app, notesRecords+notesAccess)
+	var ref, param string
+	for _, f := range findingsBy(doc, "reflected-xss") {
+		if f["operationId"] == "GET /api/notes/search" {
+			ref, _ = f["ref"].(string)
+			param, _ = f["parameter"].(string)
+		}
+	}
+	if param != "query parameter q" {
+		t.Fatalf("the finding is about %q, want query parameter q", param)
+	}
+	app.mu.Lock()
+	app.escapeQ = true
+	app.mu.Unlock()
+	code, out, errOut := run(t, "verify", ref)
+	if code != ExitOK || verdictOf(t, latestReport(t)) != "fixed" {
+		t.Errorf("q is fixed and tag is not: exit %d, verdict %s, want fixed\n%s\n%s",
+			code, verdictOf(t, latestReport(t)), out, errOut)
+	}
+}

@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jaylordibe/sulayi/internal/catalog"
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/proc"
 	"github.com/jaylordibe/sulayi/internal/scanner"
@@ -68,8 +69,8 @@ func (Engine) Meta() scanner.Meta {
 		ID:    "zap",
 		Title: "ZAP",
 		Capabilities: []scanner.Capability{
-			"CWE-79 cross-site scripting",
-			"CWE-89 SQL injection",
+			scanner.Capability(catalog.Label("CWE-79")),
+			scanner.Capability(catalog.Label("CWE-89")),
 		},
 		Unlocks: "runtime web scanning: injection and cross-site scripting classes Sulayi " +
 			"does not test natively",

@@ -178,6 +178,11 @@ func TestSARIFSemantics(t *testing.T) {
 	if result["kind"] != "open" {
 		t.Errorf("kind = %v, want open for a suspected finding", result["kind"])
 	}
+	// SARIF 2.1.0 §3.27.10: a result whose kind is not "fail" has level
+	// "none" (D8). The schema does not enforce it, so this test does.
+	if result["level"] != "none" {
+		t.Errorf("level = %v, want none for an open result", result["level"])
+	}
 	// Fingerprints must exist from the first release; adding them later would
 	// change the identity of every existing alert.
 	fp, ok := result["partialFingerprints"].(map[string]any)

@@ -29,7 +29,7 @@ import (
 // Consumers must treat an unrecognised blocked cause, outcome or finding state
 // as blocked rather than as success. Within a major version, fields are added
 // but never removed or repurposed.
-const SchemaVersion = "sulayi.report/v1alpha2"
+const SchemaVersion = "sulayi.report/v1alpha3"
 
 // Document is the JSON report.
 type Document struct {
@@ -374,6 +374,7 @@ type Finding struct {
 	OWASP       []string `json:"owasp,omitempty"`
 	OperationID string   `json:"operationId,omitempty"`
 	IdentityID  string   `json:"identityId,omitempty"`
+	Parameter   string   `json:"parameter,omitempty"`
 	ResourceID  string   `json:"resourceId,omitempty"`
 	OwnerID     string   `json:"ownerIdentityId,omitempty"`
 	// External carries the engine's own account of an imported observation.
@@ -632,6 +633,7 @@ func Build(res engine.Result, version string) Document {
 			OWASP:        f.OWASP,
 			OperationID:  f.OperationID,
 			IdentityID:   f.IdentityID,
+			Parameter:    f.Parameter,
 			ResourceID:   f.ResourceID,
 			OwnerID:      f.OwnerIdentityID,
 			External:     externalSource(f.External),

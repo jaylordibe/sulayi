@@ -300,7 +300,7 @@ func injectFinding(meta Metadata, op model.Operation, p point, state model.Findi
 	}
 	return &model.Finding{
 		CheckID: meta.ID, Title: meta.Title, State: state, Severity: sev, Confidence: conf,
-		CWE: meta.CWE, OWASP: meta.OWASP, OperationID: op.ID,
+		CWE: meta.CWE, OWASP: meta.OWASP, OperationID: op.ID, Parameter: p.String(),
 		Expected: expected, Actual: fmt.Sprintf("%s: %s", p, actual),
 		Verification: model.VerificationRecord{Strategy: meta.ID, Steps: steps, Performed: true,
 			Result: result, Unavailable: unavailable},

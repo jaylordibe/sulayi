@@ -187,8 +187,13 @@ func TestClassesNotAssessedIsPopulated(t *testing.T) {
 	if !strings.Contains(joined, "CWE-284") {
 		t.Errorf("BOLA is not disclosed as unassessed: %v", res.ClassesNotAssessed)
 	}
-	if strings.Contains(joined, "CWE-306") {
-		t.Error("a class that WAS assessed is listed as unassessed")
+	// An assessed class is not listed bare. The missing-authentication check
+	// covers only operations something declares as protected, so its class
+	// stays, saying so.
+	for _, c := range res.ClassesNotAssessed {
+		if strings.HasPrefix(c, "CWE-306") && !strings.Contains(c, "assessed only for operations") {
+			t.Errorf("a class that WAS assessed is listed as unassessed: %q", c)
+		}
 	}
 }
 

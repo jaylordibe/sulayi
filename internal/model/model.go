@@ -716,6 +716,9 @@ type Finding struct {
 	OWASP       []string
 	OperationID string
 	IdentityID  string
+	// Parameter is the input a finding is about, as "<location> parameter
+	// <name>", for a check that tests inputs one at a time. Empty otherwise.
+	Parameter string
 	// External records the engine an imported observation came from, and that
 	// engine's own verdict, verbatim.
 	//

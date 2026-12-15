@@ -177,18 +177,25 @@ func WriteSARIF(w io.Writer, doc Document) error {
 			}
 		}
 
-		kind := "fail"
+		// SARIF 2.1.0 §3.27.10: when kind is anything but "fail", level SHALL
+		// be "none". A suspected finding is "open" — not established — so its
+		// severity travels on the rule and in the properties, never as the
+		// result's level, which consumers rank and gate on.
+		kind, level := "fail", severityToLevel(f.Severity)
 		if f.State != "confirmed" {
-			kind = "open"
+			kind, level = "open", "none"
 		}
 
 		results = append(results, sarifResult{
 			RuleID:  f.CheckID,
-			Level:   severityToLevel(f.Severity),
+			Level:   level,
 			Kind:    kind,
 			Message: sarifText{Text: f.Title + ". " + f.Actual},
+			// v2 fingerprints the finding's own id, which since D7 includes
+			// the identity and the input; v1 (check and operation only) made
+			// two findings on one operation one alert.
 			PartialFingerprints: map[string]string{
-				"sulayiFindingId/v1": fingerprint(f.CheckID + "\x00" + f.OperationID),
+				"sulayiFindingId/v2": fingerprint(f.ID),
 			},
 			Locations: []sarifLocation{{
 				PhysicalLocation: sarifPhysicalLocation{

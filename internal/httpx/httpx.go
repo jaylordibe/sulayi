@@ -403,6 +403,12 @@ type Request struct {
 	// identity sets it to its target's origin, so its credential is never sent
 	// to another host, even one that is in scope.
 	BoundOrigin string
+	// OnSetCookie, when set, receives the response's raw Set-Cookie values.
+	// It is honoured only on a request with a BoundOrigin, so the cookies an
+	// identity takes in come from the origin its session belongs to. It is
+	// called before the response is captured; the values are secrets, and the
+	// receiver registers what it keeps with the redactor.
+	OnSetCookie func(values []string)
 
 	// authentication marks a request made through Authenticate. It is
 	// unexported so that no code outside this package can claim it: the
@@ -748,6 +754,11 @@ func (c *Client) do(ctx context.Context, r Request, raw *rawResponse) (model.Exc
 		raw.Header = resp.Header.Clone()
 		raw.Body = append([]byte(nil), body...)
 		raw.Truncated = truncated
+	}
+	if r.OnSetCookie != nil && r.BoundOrigin != "" {
+		if sc := resp.Header.Values("Set-Cookie"); len(sc) > 0 {
+			r.OnSetCookie(append([]string(nil), sc...))
+		}
 	}
 	if r.relay {
 		// Nothing a page loads becomes evidence, so none of it is redacted

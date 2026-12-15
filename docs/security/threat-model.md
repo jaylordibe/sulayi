@@ -293,6 +293,21 @@ shorter than four characters are still not learned, deliberately: registering a
 one-character value would redact that character everywhere. A session cookie that
 short is a residual risk. **TESTED** (`redact.TestSetCookieLearnsOnlyTheCookieValue`).
 
+**Rotated cookies (D11).** A login identity takes in the cookies later responses set, through
+a raw `Set-Cookie` callback the client honours only on an origin-bound request. Each value is
+registered with the redactor before the response is captured, so a rotated session cookie is
+masked in the exchange that delivered it. A cookie set by another origin cannot reach the
+session: redirects are never followed and the request cannot leave its origin. A response
+to a session the identity has since replaced is discarded. **TESTED**
+(`identity.TestRotatedCookiesAreTakenIn`, `identity.TestCookiesFromAReplacedSessionAreIgnored`).
+
+**Unredacted restoration snapshot (D12).** Before a cross-owner PUT, the owner's view of the
+resource is read whole and unredacted through `Relay` (GET-only, never evidence) and held in
+memory for the check. It is written back to the same origin as the owner. The restoring
+request is captured as evidence like any other, through the redactor
+([ADR-0028](../adr/0028-finding-identity-and-the-weakness-catalogue.md)). **TESTED**
+(`evals.TestD12_ReplacingPutIsRestoredWhole`).
+
 ### T-07 Report and evidence leakage
 
 Reports are the artefact most likely to be shared, attached to a ticket, or uploaded to
