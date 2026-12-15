@@ -29,6 +29,7 @@ import (
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/outcome"
 	"github.com/jaylordibe/sulayi/internal/resource"
+	"github.com/jaylordibe/sulayi/internal/synth"
 )
 
 // CleanupTimeout bounds the removal of one record, after an interrupt too.
@@ -75,9 +76,6 @@ func (r Recipe) Validate(path string, knownIdentities map[string]bool) []string 
 	if !strings.HasPrefix(r.CreatePath, "/") || strings.ContainsAny(r.CreatePath, "?#{}") {
 		problems = append(problems, fmt.Sprintf("%s.create.path %q must be a path beginning with / with no "+
 			"query, fragment or parameter", path, r.CreatePath))
-	}
-	if len(r.Body) == 0 {
-		problems = append(problems, path+".create.body must name at least one field")
 	}
 	for _, k := range sortedKeys(r.Body) {
 		v := r.Body[k]
@@ -168,6 +166,10 @@ type Options struct {
 	Identities *identity.Set
 	Guard      Guard
 	Profile    model.Profile
+	// Operations are the assessed surface. When one is the creation's own
+	// POST and declares its request body, the fields create.body leaves out
+	// are synthesized from that schema (ADR-0029).
+	Operations []model.Operation
 }
 
 // Create creates one record per recipe per identity, registering each
@@ -217,7 +219,7 @@ func create(ctx context.Context, opts Options, r Recipe, ctl *identity.Control) 
 			ctl.Probe(ctx)
 		}
 	}
-	body, err := buildBody(r, ctl)
+	body, synthesized, err := buildBody(r, ctl, creationSchema(opts.Operations, r.CreatePath))
 	if err != nil {
 		c.Problem = "not created: " + err.Error()
 		return c
@@ -243,7 +245,13 @@ func create(ctx context.Context, opts Options, r Recipe, ctl *identity.Control) 
 		return c
 	}
 	if s := ex.Response.Status; s < 200 || s > 299 {
+		// The baseline obligation: a synthesized body is only a proposal until
+		// the application accepts it, and one it refuses creates nothing.
 		c.Problem = fmt.Sprintf("not created: the application answered the creation with %d", s)
+		if len(synthesized) > 0 {
+			c.Problem += fmt.Sprintf(" (no valid baseline: %s were synthesized from the request schema; "+
+				"give them values in create.body)", strings.Join(synthesized, ", "))
+		}
 		return c
 	}
 	c.Exists = true
@@ -280,30 +288,66 @@ func (r Recipe) needsSelf() bool {
 	return false
 }
 
-// buildBody renders the creation body. Map keys are encoded in sorted order,
-// so the exact body the guard registered is the one sent.
-func buildBody(r Recipe, ctl *identity.Control) ([]byte, error) {
+// creationSchema is the JSON request schema of the POST that creates a record
+// at path, or nil when the surface declares none.
+func creationSchema(ops []model.Operation, path string) *model.Schema {
+	for _, op := range ops {
+		if op.Method != http.MethodPost || op.Body == nil || op.Body.Observed ||
+			strings.TrimRight(op.AbsolutePath(), "/") != strings.TrimRight(path, "/") {
+			continue
+		}
+		media := make([]string, 0, len(op.Body.Content))
+		for m := range op.Body.Content {
+			media = append(media, m)
+		}
+		sort.Strings(media)
+		for _, m := range media {
+			if sc := op.Body.Content[m]; sc != nil && strings.Contains(m, "json") && len(sc.Properties) > 0 {
+				return sc
+			}
+		}
+	}
+	return nil
+}
+
+// buildBody renders the creation body: the recipe's own fields, completed from
+// the creation's request schema when there is one. Map keys are encoded in
+// sorted order, so the exact body the guard registered is the one sent. It
+// also returns the fields that were synthesized.
+func buildBody(r Recipe, ctl *identity.Control, schema *model.Schema) ([]byte, []string, error) {
 	obj := make(map[string]any, len(r.Body))
 	for k, v := range r.Body {
 		switch {
 		case v.Self:
 			self, ok := ctl.SelfID()
 			if !ok {
-				return nil, fmt.Errorf("field %q needs identity %s's own id, and none was read; set "+
+				return nil, nil, fmt.Errorf("field %q needs identity %s's own id, and none was read; set "+
 					"identities[].liveness.self", k, ctl.ID())
 			}
 			obj[k] = self
 		case v.Random:
 			b := make([]byte, 8)
 			if _, err := rand.Read(b); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			obj[k] = "sulayi-" + hex.EncodeToString(b)
 		default:
 			obj[k] = v.Literal
 		}
 	}
-	return json.Marshal(obj)
+	var synthesized []string
+	if schema != nil {
+		full, filled, err := synth.Body(schema, obj, synth.NewMarker())
+		if err != nil {
+			return nil, nil, fmt.Errorf("%v; give it a value in create.body", err)
+		}
+		obj, synthesized = full, filled
+	} else if len(obj) == 0 {
+		return nil, nil, fmt.Errorf("create.body names no field and no specification declares the " +
+			"creation's request body, so there is nothing to send")
+	}
+	b, err := json.Marshal(obj)
+	return b, synthesized, err
 }
 
 // itemURL binds the id into the delete path through the same validation and

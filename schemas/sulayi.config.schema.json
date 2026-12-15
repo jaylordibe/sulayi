@@ -533,8 +533,7 @@
             "type": "object",
             "additionalProperties": false,
             "required": [
-              "path",
-              "body"
+              "path"
             ],
             "properties": {
               "path": {
@@ -544,7 +543,7 @@
               },
               "body": {
                 "type": "object",
-                "minProperties": 1,
+                "description": "Fields sent in the creation body. Optional when the specification declares the creation's request schema: the required fields left out are synthesized from it (ADR-0029). A value given here always wins.",
                 "additionalProperties": {
                   "type": "object",
                   "additionalProperties": false,

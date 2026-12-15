@@ -20,6 +20,7 @@ import (
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/outcome"
 	"github.com/jaylordibe/sulayi/internal/resource"
+	"github.com/jaylordibe/sulayi/internal/synth"
 )
 
 // AuthRequiredID identifies the declared-authentication check.
@@ -177,18 +178,12 @@ func (c AuthRequired) boundURL(op model.Operation) (string, bool) {
 	if len(op.RequiredPathParams()) == 0 {
 		return operationURL(op), true
 	}
-	fixtures := make([]resource.Fixture, len(c.Resources))
-	copy(fixtures, c.Resources)
-	resource.SortFixtures(fixtures)
-	for _, f := range fixtures {
-		if !f.AppliesTo(op) {
-			continue
-		}
-		if b, err := resource.Bind(op, f.Values); err == nil {
-			return b.URL, true
-		}
+	values, ok := synth.PathValues(op, c.Resources)
+	if !ok {
+		return "", false
 	}
-	return "", false
+	b, err := resource.Bind(op, values)
+	return b.URL, err == nil
 }
 
 // requestURL returns the address to probe, falling back to the template so that

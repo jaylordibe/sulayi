@@ -341,6 +341,10 @@ access:
 ```
 
 An identity's own id comes from its canary: `liveness: { path: /api/users/me, self: /id }`.
+When the specification declares the creation's request body, `body` may name only what the
+schema cannot know, such as `userId: { self: true }`. The other required fields are
+synthesized from the schema, and a body the application refuses names the synthesized fields
+to set ([ADR-0029](docs/adr/0029-request-synthesis-and-observed-path-templates.md)).
 A path no rule declares gets no conclusion. Under `standard`, the only state-changing
 requests are each declared creation and the deletion of exactly what it created; `safe`
 creates nothing. Every record is listed in the report, and one not removed is reported as

@@ -1341,6 +1341,19 @@ beyond the target. See [ADR-0021](../adr/0021-surface-without-a-specification.md
   `discovery.TestHARRespectsTheTargetsBasePath`, `discovery.TestMalformedHARIsRefusedWithoutEchoingIt`,
   `cli.TestHARIsDiscoveryOnly`, which records secrets in every part of a HAR and
   searches every file under `.sulayi/`).
+- **An observed id is a value the front end sent, used only where its owner does not
+  matter.** A numeric or 24-hex segment of an observed path becomes a path parameter, and the
+  value first seen is kept as its observed value, which only the observer sets. A UUID or longer token-like segment is still dropped
+  with its entry, as above. The kept value addresses the operation for the
+  missing-authentication and injection checks and for `verify`, exactly as the concrete path
+  did before. It is never used by an ownership check, because its owner is unknown, and a
+  specification's example is never used as a value at all, even once a recording has merged
+  into the operation it documents. An exclusion written against a concrete path still
+  matches the templated operation. A recipe keeps the value, as the concrete path did
+  ([ADR-0029](../adr/0029-request-synthesis-and-observed-path-templates.md)).
+  **TESTED** (`discovery.TestObservedIDsAreTemplated`, `synth.TestPathValuesTakeOnlyObservedValues`,
+  `model.TestExclusionByConcretePathMatchesItsTemplate`,
+  `cli.TestObservedRouteIsTemplatedAndStaysVerifiable`).
 - **A method is never guessed.** An operation exists only when a source
   establishes its method: a link (GET), a form's declared method, a recorded
   request, a routing table. A path seen without one stays an untested ledger row.
@@ -1418,6 +1431,23 @@ to change or destroy data, or to report a boundary that was never tested. See
 **Limits.** With one account per role, cross-account coverage runs between
 identities of different roles, so a role in `reachableBy` leaves one direction.
 An application whose delete is soft keeps a row its API reports as gone.
+
+**Synthesized creation bodies (ADR-0029).** A record's creation body may now be completed
+from the creation's request schema. The record lifecycle is otherwise unchanged:
+- the operator still names the collection and the deletion;
+- the guard still grants the exact body that is sent;
+- the safe profile still creates nothing;
+- every created record is removed and verified as before.
+
+Synthesis writes nothing outside that lifecycle. Generated values are marked and point only
+at reserved documentation hosts and addresses. A specification's example is never sent if it
+could reach someone (an address, URL or host). An owner, user, tenant or role field is never
+filled from the specification. Sizes are bounded. A body the application refuses creates
+nothing and names the synthesized fields. **TESTED**
+(`cli.TestRecordBodyIsCompletedFromTheRequestSchema`, `cli.TestRecordWithoutBodyOrSchemaIsNotCreated`,
+`cli.TestRefusedSynthesizedBodyNamesTheFields`, `synth.TestBodyRefusesWhatItCannotFill`,
+`synth.TestBodyNeverTakesAuthorityOrReachableValuesFromTheSpecification`,
+`synth.TestBodyRefusesWhatCannotBeSentSensibly`).
 
 ### T-26 Injection payloads (S4)
 

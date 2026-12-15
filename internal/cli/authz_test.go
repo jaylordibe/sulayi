@@ -142,6 +142,11 @@ func (a *notesApp) handler() http.Handler {
 				w.WriteHeader(403)
 				return
 			}
+			if t, ok := body["title"].(string); !ok || t == "" || len(t) > 40 {
+				w.WriteHeader(422)
+				_, _ = w.Write([]byte(`{"message":"title is required"}`))
+				return
+			}
 			a.mu.Lock()
 			a.next++
 			id := fmt.Sprintf("n%d", a.next)
@@ -221,6 +226,13 @@ const notesAccess = `access:
       allow: [admin]
 `
 
+// authzSpec is the specification runAuthz serves; a test may swap it.
+var authzSpec = notesSpec
+
+// authzHAR, when set, is a recording runAuthz also passes, with %s for the
+// target's origin.
+var authzHAR string
+
 // authzUserFirst lists the user before the admin, so the primary identity is
 // the one that should be refused.
 var authzUserFirst bool
@@ -247,12 +259,18 @@ func runAuthz(t *testing.T, app *notesApp, extra string) (map[string]any, string
 	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
 		"discovery:\n  probeWellKnownPaths: false\n  crawl: {enabled: false}\n" + extra +
 		"identities:\n" + authzIdentities()
-	for name, body := range map[string]string{"sulayi.yaml": cfg, "openapi.json": notesSpec} {
+	files := map[string]string{"sulayi.yaml": cfg, "openapi.json": authzSpec}
+	args := []string{"attack", "--spec", "openapi.json"}
+	if authzHAR != "" {
+		files["app.har"] = fmt.Sprintf(authzHAR, srv.URL)
+		args = append(args, "--har", "app.har")
+	}
+	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_, out, errOut := run(t, "attack", "--spec", "openapi.json")
+	_, out, errOut := run(t, args...)
 	reports, _ := filepath.Glob(filepath.Join(dir, "*", "runs", "*", "report.json"))
 	if len(reports) != 1 {
 		t.Fatalf("reports = %d\nstdout: %s\nstderr: %s", len(reports), out, errOut)

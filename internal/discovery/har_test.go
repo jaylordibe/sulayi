@@ -45,7 +45,7 @@ func TestHARYieldsOperationsAndNothingElse(t *testing.T) {
 			t.Errorf("%s gained an expectation from a recording: %+v", op.ID, op.Security)
 		}
 	}
-	want := "DELETE /api/orders/17,GET /api/orders,GET /api/orders/17,POST /api/auth/login"
+	want := "DELETE /api/orders/{id},GET /api/orders,GET /api/orders/{id},POST /api/auth/login"
 	if got := strings.Join(sorted(ids), ","); got != want {
 		t.Errorf("operations = %s\nwant         %s", got, want)
 	}
@@ -117,4 +117,38 @@ func sorted(s []string) []string {
 	out := append([]string(nil), s...)
 	sort.Strings(out)
 	return out
+}
+
+// An observed id becomes a path parameter carrying the value the front end
+// sent, so several ids of one route are one operation; a non-id segment stays.
+func TestObservedIDsAreTemplated(t *testing.T) {
+	doc := `{"log":{"entries":[
+	 {"request":{"method":"GET","url":"http://app.test/api/users/42/orders/507f1f77bcf86cd799439011"}},
+	 {"request":{"method":"GET","url":"http://app.test/api/users/43/orders/507f1f77bcf86cd799439012"}},
+	 {"request":{"method":"GET","url":"http://app.test/api/users/me"}},
+	 {"request":{"method":"GET","url":"http://app.test/api/v2/items"}}
+	]}}`
+	res, err := ParseHAR([]byte(doc), "http://app.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, op := range res.Operations {
+		ids = append(ids, op.ID)
+		if op.ID == "GET /api/users/{id}/orders/{id2}" {
+			got := map[string]any{}
+			for _, p := range op.Parameters {
+				if p.In == "path" && p.Required {
+					got[p.Name] = p.Observed
+				}
+			}
+			if got["id"] != "42" || got["id2"] != "507f1f77bcf86cd799439011" {
+				t.Errorf("path parameters = %v, want the first values seen", got)
+			}
+		}
+	}
+	want := "GET /api/users/me,GET /api/users/{id}/orders/{id2},GET /api/v2/items"
+	if got := strings.Join(sorted(ids), ","); got != want {
+		t.Errorf("operations = %s\nwant         %s", got, want)
+	}
 }

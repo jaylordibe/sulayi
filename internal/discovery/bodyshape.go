@@ -39,7 +39,7 @@ func bodyShape(contentType string, data []byte) *model.Body {
 		if mt == "" {
 			return nil
 		}
-		return &model.Body{Content: map[string]*model.Schema{mt: nil}}
+		return &model.Body{Observed: true, Content: map[string]*model.Schema{mt: nil}}
 	}
 	switch {
 	case mt == "application/json" || strings.HasSuffix(mt, "+json") ||
@@ -53,11 +53,11 @@ func bodyShape(contentType string, data []byte) *model.Body {
 		if mt == "" {
 			mt = "application/json"
 		}
-		return &model.Body{Content: map[string]*model.Schema{mt: jsonShape(v, 0)}}
+		return &model.Body{Observed: true, Content: map[string]*model.Schema{mt: jsonShape(v, 0)}}
 	case mt == "application/x-www-form-urlencoded":
 		values, err := url.ParseQuery(string(data))
 		if err != nil {
-			return &model.Body{Content: map[string]*model.Schema{mt: nil}}
+			return &model.Body{Observed: true, Content: map[string]*model.Schema{mt: nil}}
 		}
 		s := &model.Schema{Type: "object", Properties: map[string]*model.Schema{}}
 		for _, name := range sortedNames(values) {
@@ -66,9 +66,9 @@ func bodyShape(contentType string, data []byte) *model.Body {
 			}
 			s.Properties[name] = &model.Schema{Type: "string"}
 		}
-		return &model.Body{Content: map[string]*model.Schema{mt: s}}
+		return &model.Body{Observed: true, Content: map[string]*model.Schema{mt: s}}
 	case mt != "":
-		return &model.Body{Content: map[string]*model.Schema{mt: nil}}
+		return &model.Body{Observed: true, Content: map[string]*model.Schema{mt: nil}}
 	}
 	return nil
 }

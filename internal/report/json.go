@@ -29,7 +29,7 @@ import (
 // Consumers must treat an unrecognised blocked cause, outcome or finding state
 // as blocked rather than as success. Within a major version, fields are added
 // but never removed or repurposed.
-const SchemaVersion = "sulayi.report/v1alpha3"
+const SchemaVersion = "sulayi.report/v1alpha4"
 
 // Document is the JSON report.
 type Document struct {
@@ -424,6 +424,9 @@ type Parameter struct {
 	Name     string `json:"name"`
 	In       string `json:"in"`
 	Required bool   `json:"required,omitempty"`
+	// Observed is the value an observed path parameter was seen with, the id
+	// that used to be part of the observed path (ADR-0029).
+	Observed string `json:"observed,omitempty"`
 }
 
 // RecipeFixture names the resource a finding was produced through.
@@ -457,7 +460,8 @@ func recipeOf(r *model.Recipe) *Recipe {
 	op := RecipeOperation{ID: r.Operation.ID, Method: r.Operation.Method, PathTemplate: r.Operation.PathTemplate,
 		BasePath: r.Operation.BasePath, SecurityDeclared: r.Operation.Security != nil}
 	for _, p := range r.Operation.Parameters {
-		op.Parameters = append(op.Parameters, Parameter{Name: p.Name, In: p.In, Required: p.Required})
+		op.Parameters = append(op.Parameters, Parameter{Name: p.Name, In: p.In, Required: p.Required,
+			Observed: p.Observed})
 	}
 	for _, req := range r.Operation.Security {
 		op.Security = append(op.Security, append([]string{}, req.Schemes...))
@@ -478,7 +482,11 @@ func (r Recipe) Model() model.Recipe {
 	op := model.RecipeOperation{ID: r.Operation.ID, Method: r.Operation.Method,
 		PathTemplate: r.Operation.PathTemplate, BasePath: r.Operation.BasePath}
 	for _, p := range r.Operation.Parameters {
-		op.Parameters = append(op.Parameters, model.Parameter{Name: p.Name, In: p.In, Required: p.Required})
+		mp := model.Parameter{Name: p.Name, In: p.In, Required: p.Required}
+		if p.In == "path" {
+			mp.Observed = p.Observed
+		}
+		op.Parameters = append(op.Parameters, mp)
 	}
 	if r.Operation.SecurityDeclared {
 		op.Security = []model.SecurityRequirement{}

@@ -624,6 +624,7 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 		Identities: identities,
 		Guard:      guard,
 		Profile:    cfg.Profile(),
+		Operations: surface.Operations,
 	})
 	for _, c := range created {
 		if c.Problem != "" {

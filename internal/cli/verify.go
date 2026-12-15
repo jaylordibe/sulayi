@@ -21,6 +21,7 @@ import (
 	"github.com/jaylordibe/sulayi/internal/report"
 	"github.com/jaylordibe/sulayi/internal/resource"
 	"github.com/jaylordibe/sulayi/internal/store"
+	"github.com/jaylordibe/sulayi/internal/synth"
 )
 
 // focus narrows an assessment to one finding's recipe (ADR-0024).
@@ -344,19 +345,12 @@ func siblingURL(u string) string {
 // boundOperationURL addresses an operation, through the first fixture that
 // applies when it has path parameters.
 func boundOperationURL(op model.Operation, fixtures []resource.Fixture) (string, bool) {
-	if len(op.RequiredPathParams()) == 0 {
-		b, err := resource.Bind(op, nil)
-		return b.URL, err == nil
+	values, ok := synth.PathValues(op, fixtures)
+	if !ok {
+		return "", false
 	}
-	for _, fx := range fixtures {
-		if !fx.AppliesTo(op) {
-			continue
-		}
-		if b, err := resource.Bind(op, fx.Values); err == nil {
-			return b.URL, true
-		}
-	}
-	return "", false
+	b, err := resource.Bind(op, values)
+	return b.URL, err == nil
 }
 
 // keepCheck reports whether a check belongs in a focused run.

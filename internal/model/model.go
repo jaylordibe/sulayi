@@ -230,6 +230,10 @@ type Parameter struct {
 	// Schema is the parameter's declared type, when a source declared one.
 	// nil means unknown, never "any value is valid".
 	Schema *Schema
+	// Observed is the value a front end was seen sending in this path
+	// parameter, set only by the observer that templated it out of an
+	// observed path (ADR-0029). A specification's example is never here.
+	Observed string
 }
 
 // Schema is the subset of JSON Schema Sulayi reads from a specification: enough
@@ -275,6 +279,10 @@ type Body struct {
 	// Content maps a lower-case media type to its schema, which may be nil when
 	// the media type was declared without one.
 	Content map[string]*Schema
+	// Observed marks a shape read from a request a front end made: names and
+	// types, nothing required. It says what was once sent, not what the
+	// operation needs, and is never a schema to synthesize from (ADR-0029).
+	Observed bool
 }
 
 // SecurityScheme is one entry of a specification's security schemes: how a
@@ -432,10 +440,19 @@ func (o Operation) MatchesID(candidate string) bool {
 	if candidate == o.ID {
 		return true
 	}
-	if abs := o.AbsolutePath(); abs != o.PathTemplate {
-		return candidate == OperationID(o.Method, abs)
+	if abs := o.AbsolutePath(); abs != o.PathTemplate && candidate == OperationID(o.Method, abs) {
+		return true
 	}
-	return false
+	// A candidate naming a concrete path matches the template it fits: an
+	// operator who excluded "DELETE /api/orders/17", as an earlier run named
+	// an observed route, still excludes it once observed ids are templated
+	// (ADR-0029). Matching more widely only ever excludes more.
+	method, path, ok := strings.Cut(candidate, " ")
+	if !ok || !strings.EqualFold(method, o.Method) || strings.ContainsAny(path, "{}") {
+		return false
+	}
+	path = strings.TrimSpace(path)
+	return PathMatchesTemplate(o.PathTemplate, path) || PathMatchesTemplate(o.AbsolutePath(), path)
 }
 
 // PathMatchesTemplate reports whether a concrete path fits an OpenAPI path
@@ -788,9 +805,16 @@ type RecipeFixture struct {
 func RecipeOperationOf(op Operation) RecipeOperation {
 	// A recipe names its inputs, not their schemas: the schema graph is the
 	// specification's, and storing it in every recipe would multiply its size.
+	//
+	// The one value kept is an observed path parameter's: the id a front end
+	// was seen calling the route with, which before observed paths were
+	// templated was part of the path itself (ADR-0029).
 	r := RecipeOperation{ID: op.ID, Method: op.Method, PathTemplate: op.PathTemplate}
 	for _, p := range op.Parameters {
 		p.Schema = nil
+		if p.In != "path" {
+			p.Observed = ""
+		}
 		r.Parameters = append(r.Parameters, p)
 	}
 	if u, err := url.Parse(op.BaseURL); err == nil {

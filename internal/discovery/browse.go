@@ -40,6 +40,9 @@ type Recorder struct {
 	// page; data marks routes a page also requested as data, or a rendered
 	// form declared, which makes them routes whatever their page looked like.
 	documents map[string]fingerprint
+	// loads lists, per operation, the pages loaded as it, by their
+	// concrete id, the keys of documents.
+	loads     map[string][]string
 	data      map[string]bool
 	offOrigin int
 	assets    int
@@ -57,6 +60,7 @@ func NewRecorder(target, actor string) (*Recorder, error) {
 	return &Recorder{
 		obs: obs, actor: actor,
 		ops: map[string]*model.Operation{}, documents: map[string]fingerprint{}, data: map[string]bool{},
+		loads: map[string][]string{},
 	}, nil
 }
 
@@ -112,7 +116,12 @@ func (r *Recorder) Record(ex Exchange) {
 			// load itself; another request may still establish it.
 			return
 		}
-		r.documents[id] = fingerprintOf(Page{Status: ex.Status, ContentType: ex.ContentType, Body: ex.Body})
+		// Keyed by the page as loaded, not by its template: /orders/17 and
+		// /orders/999 are one operation, and only one of them may be the
+		// application's fallback page.
+		r.documents[model.OperationID(ob.method, ob.concrete)] = fingerprintOf(
+			Page{Status: ex.Status, ContentType: ex.ContentType, Body: ex.Body})
+		r.loads[id] = append(r.loads[id], model.OperationID(ob.method, ob.concrete))
 	} else {
 		r.data[id] = true
 	}
@@ -139,7 +148,7 @@ func (r *Recorder) documentFingerprint(rawURL string) (fingerprint, bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	fp, ok := r.documents[model.OperationID(ob.method, ob.path)]
+	fp, ok := r.documents[model.OperationID(ob.method, ob.concrete)]
 	return fp, ok
 }
 
@@ -345,8 +354,9 @@ func Browse(ctx context.Context, opts BrowseOptions) BrowseResult {
 
 // addForm records a rendered form's declared method and action.
 func (r *Recorder) addForm(method, p string) {
-	ob := observed{method: method, path: p}
-	id := model.OperationID(method, p)
+	tmpl, ids := templatePath(p)
+	ob := observed{method: method, path: tmpl, ids: ids, concrete: p}
+	id := model.OperationID(method, tmpl)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.data[id] = true
@@ -394,8 +404,9 @@ func (res BrowseResult) finish(r *Recorder, fallback *fingerprint, probe string,
 			continue
 		}
 		if !r.data[id] {
-			// Loaded only as a page: a route only if it was not the fallback.
-			if fp := r.documents[id]; fallback != nil && fp == *fallback {
+			// Loaded only as a page: a route only if some load of it was not
+			// the fallback.
+			if fallback != nil && allFallback(r.documents, r.loads[id], *fallback) {
 				continue
 			}
 		}
@@ -411,4 +422,15 @@ func (res BrowseResult) finish(r *Recorder, fallback *fingerprint, probe string,
 	model.SortOperations(res.Operations)
 	sort.Strings(res.Limitations)
 	return res
+}
+
+// allFallback reports whether every page loaded as an operation was the
+// application's fallback page.
+func allFallback(documents map[string]fingerprint, loads []string, fallback fingerprint) bool {
+	for _, l := range loads {
+		if fp, ok := documents[l]; ok && fp != fallback {
+			return false
+		}
+	}
+	return true
 }

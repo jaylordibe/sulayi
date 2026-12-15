@@ -5,6 +5,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jaylordibe/sulayi/internal/model"
@@ -39,6 +40,10 @@ type observed struct {
 	path   string
 	query  []string
 	body   *model.Body
+	// ids are the values templated out of the path, by parameter name.
+	ids map[string]string
+	// concrete is the path as it was requested, before templating.
+	concrete string
 }
 
 // observer turns requests a front end made — recorded in a HAR, or made in
@@ -97,7 +102,38 @@ func (o observer) observe(method, rawURL string) (observed, verdict) {
 	if sensitivePath(p) {
 		return observed{}, observedSensitive
 	}
-	return observed{method: method, path: p, query: queryNames(u.RawQuery)}, observedKept
+	tmpl, ids := templatePath(p)
+	return observed{method: method, path: tmpl, query: queryNames(u.RawQuery), ids: ids, concrete: p}, observedKept
+}
+
+// idSegment is a path segment shaped like a record's id: a number, or a
+// 24-digit hex object id. A UUID is not templated: the token rule above
+// already drops any path carrying one, because a UUID in a path is as often a
+// capability (a reset link) as an id.
+var idSegment = regexp.MustCompile(`^(?:[0-9]{1,20}|[0-9a-fA-F]{24})$`)
+
+// templatePath replaces id-shaped segments with parameters, so /notes/5 and
+// /notes/7 are one operation, /notes/{id}, that a record fixture or an access
+// rule can address. The value seen is kept, in memory only, as the
+// parameter's example: it is what the front end itself sent.
+func templatePath(p string) (string, map[string]string) {
+	segs := strings.Split(p, "/")
+	var ids map[string]string
+	for i, seg := range segs {
+		if !idSegment.MatchString(seg) {
+			continue
+		}
+		if ids == nil {
+			ids = map[string]string{}
+		}
+		name := "id"
+		if n := len(ids); n > 0 {
+			name = "id" + strconv.Itoa(n+1)
+		}
+		ids[name] = seg
+		segs[i] = "{" + name + "}"
+	}
+	return strings.Join(segs, "/"), ids
 }
 
 // queryNames returns the distinct, well-formed parameter names in a raw query.
@@ -139,6 +175,15 @@ func (o observer) operation(ob observed, src model.Source) model.Operation {
 	op := model.Operation{
 		ID: model.OperationID(ob.method, ob.path), Method: ob.method, PathTemplate: ob.path,
 		BaseURL: o.baseURL, Sources: []model.Source{src},
+	}
+	names := make([]string, 0, len(ob.ids))
+	for name := range ob.ids {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		op.Parameters = append(op.Parameters, model.Parameter{Name: name, In: "path", Required: true,
+			Schema: &model.Schema{Type: "string"}, Observed: ob.ids[name]})
 	}
 	addQueryParams(&op, ob.query)
 	op.Body = ob.body

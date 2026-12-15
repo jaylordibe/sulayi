@@ -16,6 +16,7 @@ import (
 	"github.com/jaylordibe/sulayi/internal/identity"
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/resource"
+	"github.com/jaylordibe/sulayi/internal/synth"
 )
 
 // MaxInjectedParams bounds how many parameters of one operation are injected
@@ -116,18 +117,7 @@ func (in Injection) prepare(op model.Operation) (target, model.BlockedCause, str
 
 // pathValues fills path parameters from the first fixture that applies.
 func (in Injection) pathValues(op model.Operation) (map[string]string, bool) {
-	fixtures := make([]resource.Fixture, len(in.Resources))
-	copy(fixtures, in.Resources)
-	resource.SortFixtures(fixtures)
-	for _, f := range fixtures {
-		if !f.AppliesTo(op) {
-			continue
-		}
-		if _, err := resource.Bind(op, f.Values); err == nil {
-			return f.Values, true
-		}
-	}
-	return nil, false
+	return synth.PathValues(op, in.Resources)
 }
 
 // url builds the request with one point carrying value and every other

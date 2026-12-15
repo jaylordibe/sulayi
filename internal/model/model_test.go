@@ -185,3 +185,18 @@ func TestOperationWithNoBasePathMatchesOnlyItself(t *testing.T) {
 		t.Error("an operation matched a path it is not served at")
 	}
 }
+
+// An exclusion written against a concrete path still excludes the operation
+// that path is templated into (ADR-0029), and only for its own method.
+func TestExclusionByConcretePathMatchesItsTemplate(t *testing.T) {
+	op := Operation{ID: "DELETE /api/orders/{id}", Method: "DELETE", PathTemplate: "/api/orders/{id}",
+		BaseURL: "http://app.test"}
+	if !op.MatchesID("DELETE /api/orders/17") {
+		t.Error("a concrete exclusion no longer excludes its templated operation")
+	}
+	for _, c := range []string{"GET /api/orders/17", "DELETE /api/orders", "DELETE /api/orders/17/items"} {
+		if op.MatchesID(c) {
+			t.Errorf("%q matched %s", c, op.ID)
+		}
+	}
+}

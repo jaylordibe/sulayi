@@ -275,3 +275,28 @@ func TestNothingUnderTheProbePathBecomesARoute(t *testing.T) {
 		t.Errorf("two runs differ: %v / %v", runs[0], runs[1])
 	}
 }
+
+// A route loaded at two ids is one operation, kept when any load of it was a
+// real page, though another id answered with the fallback; a form's action is
+// templated like any observed path.
+func TestBrowseTemplatesIDsAndKeepsARealPageBesideTheFallback(t *testing.T) {
+	const o = "http://app.test"
+	s := newFakeSite(t, o, "anonymous")
+	s.pages["/"] = fakePage{status: 200, body: "<app-root></app-root>",
+		links: []string{o + "/orders/17", o + "/orders/999"},
+		forms: []RenderedForm{{Action: o + "/orders/17/notes", Method: "post"}}}
+	s.pages["/orders/17"] = fakePage{status: 200, body: "<h1>Order 17</h1>"}
+	res := Browse(context.Background(), BrowseOptions{Target: o, Actor: "anonymous", Visit: s.visit, Recorder: s.rec})
+	ops := opIDs(res.Operations)
+	if _, ok := ops["GET /orders/{id}"]; !ok {
+		t.Errorf("the real page was dropped because another id was the fallback: %v", res.Operations)
+	}
+	if _, ok := ops["POST /orders/{id}/notes"]; !ok {
+		t.Errorf("the form action was not templated: %v", res.Operations)
+	}
+	for id := range ops {
+		if strings.Contains(id, "17") || strings.Contains(id, "999") {
+			t.Errorf("a concrete id survived as an operation: %s", id)
+		}
+	}
+}
