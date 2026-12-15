@@ -42,7 +42,7 @@ request it sends.
 
 ## Quick start
 
-**Requirements:** Go 1.27.4 or newer, and a running application. An OpenAPI document
+**Requirements:** Go 1.27.5 or newer, and a running application. An OpenAPI document
 helps but is not required.
 
 ```bash
