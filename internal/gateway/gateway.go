@@ -104,8 +104,8 @@ func Start(ctx context.Context, rt Runtime, cfg Config) (*Gateway, error) {
 		return nil, err
 	}
 	if !present {
-		return nil, fmt.Errorf("the gateway image %s is not present; a release pulls it with "+
-			"`sulayi engines install`, and a development build builds it with `make gateway-image`", cfg.Image)
+		return nil, fmt.Errorf("the gateway image %s is not present; `sulayi engines install` of nuclei, zap or "+
+			"schemathesis pulls it, and a development build builds it with `make gateway-image`", cfg.Image)
 	}
 	now, lifetime := cfg.Now, cfg.Lifetime
 	if now == nil {

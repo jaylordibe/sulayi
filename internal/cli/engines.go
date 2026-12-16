@@ -286,6 +286,9 @@ func newEnginesCommand(stdout, stderr io.Writer) *cobra.Command {
 						return fail(ExitAborted, "%s: %v", id, err)
 					}
 				}
+				if err := ensureGateway(cmd.Context(), rt, reg, ids, say); err != nil {
+					return fail(ExitAborted, "gateway: %v", err)
+				}
 				return nil
 			})
 		},
@@ -308,6 +311,19 @@ func newEnginesCommand(stdout, stderr io.Writer) *cobra.Command {
 				}
 				if err := engines.Update(cmd.Context(), rt, reg, home, engines.NewFetcher(), ids, say); err != nil {
 					return fail(ExitAborted, "%v", err)
+				}
+				if len(ids) == 0 {
+					st, err := home.LoadState()
+					if err != nil {
+						return fail(ExitAborted, "%v", err)
+					}
+					for id := range st.Selected {
+						ids = append(ids, id)
+					}
+				}
+				// A newer Sulayi pins a newer gateway: updating fetches it.
+				if err := ensureGateway(cmd.Context(), rt, reg, ids, say); err != nil {
+					return fail(ExitAborted, "gateway: %v", err)
 				}
 				return nil
 			})
@@ -339,6 +355,48 @@ func newEnginesCommand(stdout, stderr io.Writer) *cobra.Command {
 }
 
 // expandAll turns "all" into every engine id.
+// imageStore is what ensureGateway needs of a container runtime.
+type imageStore interface {
+	ImagePresent(ctx context.Context, ref string) (bool, error)
+	Pull(ctx context.Context, ref string) error
+}
+
+// ensureGateway pulls the gateway image this build pins, by digest, when one of
+// the engines just installed or updated reaches the target through it.
+// Installing an engine is the operator's request for what it needs to run;
+// without the gateway, Nuclei, ZAP and Schemathesis are installed and unusable.
+func ensureGateway(ctx context.Context, rt imageStore, reg engines.Registry, ids []string, say func(string, ...any)) error {
+	needed := false
+	for _, arg := range ids {
+		id, _, _ := strings.Cut(arg, "@")
+		if e, ok := reg.Engine(id); ok && e.Network == engines.NetworkGateway {
+			needed = true
+			break
+		}
+	}
+	if !needed {
+		return nil
+	}
+	if gateway.Image == "" {
+		say("gateway: none in this build; nuclei, zap and schemathesis cannot run until it is built with `make gateway-image`")
+		return nil
+	}
+	present, err := rt.ImagePresent(ctx, gateway.Image)
+	if err != nil {
+		return err
+	}
+	if present {
+		say("gateway: image already present (%s)", gateway.Image)
+		return nil
+	}
+	if !strings.Contains(gateway.Image, "@sha256:") {
+		// A development build's local image id names nothing a registry has.
+		return fmt.Errorf("the image %s this build was linked with is not present; build it with `make gateway-image`", gateway.Image)
+	}
+	say("gateway: pulling %s", gateway.Image)
+	return rt.Pull(ctx, gateway.Image)
+}
+
 func expandAll(reg engines.Registry, args []string) ([]string, error) {
 	if len(args) == 1 && args[0] == "all" {
 		var ids []string
