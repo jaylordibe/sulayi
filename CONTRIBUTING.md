@@ -134,6 +134,14 @@ ships it is prepared, not when it is committed.
    gh release create vX.Y.Z --title "vX.Y.Z" --notes-file /tmp/notes.md --verify-tag
    ```
 
+8. Install the published tag from a clean module cache, and check it reports its version and
+   carries the gateway:
+
+   ```bash
+   d=$(mktemp -d) && GOMODCACHE="$d/mod" GOBIN="$d/bin" go install github.com/jaylordibe/sulayi/cmd/sulayi@vX.Y.Z
+   "$d/bin/sulayi" version && "$d/bin/sulayi" doctor | grep gateway
+   ```
+
 `go install ...@latest` picks up the tag once the Go module proxy refreshes its cache;
 `@vX.Y.Z` works at once.
 

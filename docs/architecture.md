@@ -43,7 +43,8 @@ things that makes a row in it meaningful.
        ▼
   Execution ────────────────► Observations
    • native checks                 external engines are optional and swappable
-   • external engines (ZAP/Nuclei/Semgrep/Hadrian)
+   • external engines (Trivy, Gitleaks, opengrep/Semgrep,
+     Nuclei, ZAP, Schemathesis)
        │
        ▼
   Outcome classification ───► ALLOWED │ DENIED │ NOT_FOUND │ ERROR │ INDETERMINATE

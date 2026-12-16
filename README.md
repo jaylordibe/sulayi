@@ -43,7 +43,8 @@ request it sends.
 ## Quick start
 
 **Requirements:** Go 1.27.5 or newer, and a running application. An OpenAPI document
-helps but is not required.
+helps but is not required. Docker or Podman is needed only for the optional
+[external engines](docs/engines/README.md).
 
 ```bash
 go install github.com/jaylordibe/sulayi/cmd/sulayi@latest

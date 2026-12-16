@@ -224,7 +224,7 @@ func reportEngines(ctx context.Context, stdout io.Writer, configPath string) {
 	case perr != nil:
 		fmt.Fprintf(stdout, "  %-22s %s: %v\n", "gateway", gateway.Image, perr)
 	case !present:
-		fmt.Fprintf(stdout, "  %-22s %s is not present, so target-facing engines (nuclei, zap, schemathesis) are unavailable\n",
+		fmt.Fprintf(stdout, "  %-22s %s is not present, so target-facing engines (nuclei, zap, schemathesis) are unavailable; installing any of them pulls it\n",
 			"gateway", gateway.Image)
 	default:
 		fmt.Fprintf(stdout, "  %-22s %s (its isolation is checked at the start of every run that uses it)\n",
