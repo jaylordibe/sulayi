@@ -32,8 +32,17 @@ the threats it answers are T-29 in the [threat model](../security/threat-model.m
   address and resolves no name; otherwise the gateway is stopped and the engines do not
   run.
 - **Engines may use at most half of `maxRequests`**, so the native checks that run after
-  them keep the rest. An engine whose requests stopped being sent is reported as partial
-  and claims no weakness class.
+  them keep the rest. Each target-facing engine is allotted an equal part of what is left
+  of that half, among itself and those that may still run after it, so the first cannot
+  spend what the others are owed; what one leaves goes to the next. An engine whose
+  requests stopped being sent is reported as partial and claims no weakness class. One
+  that streams its results (Nuclei) is stopped 15 seconds after its part is spent, since
+  nothing more it asks for is sent, and what it reported until then is kept. ZAP and
+  Schemathesis, which write their reports at the end, are left to finish. Under the default
+  budget of 1,000 that is a few hundred requests for Nuclei, against more than 12,000 HTTP
+  templates: raise `maxRequests`, or narrow the templates, for a scan that means something.
+- **A failure is diagnosed from its end.** An engine's diagnostics keep the last 4 KiB it
+  wrote, where it says why it stopped, not its start-up output.
 - **Engines send as an anonymous visitor.** No identity's credential reaches an engine
   or the gateway; anything reachable only when signed in is not scanned by them, and
   every run says so.
@@ -131,9 +140,12 @@ engines:
 Schemathesis generates requests for every operation the document declares, with a fixed
 seed so two runs generate the same requests, and reports server errors and invalid input
 the operation accepted. Under `standard` it generates reads only; under `aggressive`,
-every method and its stateful phase. Its results claim no weakness class. **Provisional:**
-its argument vector follows the Schemathesis 4 command-line reference and has not yet been
-run against the pinned image.
+every method and its stateful phase. Each phase runs once, bounded by its example count,
+with one worker; no time budget is passed, because with one Schemathesis fuzzes until the
+time is spent and its memory grows until the container is killed. An observation is one
+Schemathesis failure code on one operation (`ST101` server error, `ST102` and `ST121`
+server errors on content negotiation, `ST201` invalid input accepted), read from the codes
+its JUnit report lists, never from the failure text. Its results claim no weakness class.
 
 ## Trivy and Gitleaks
 

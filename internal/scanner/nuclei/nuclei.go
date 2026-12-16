@@ -41,6 +41,7 @@ func New() scanner.Engine { return Engine{} }
 func (Engine) Meta() scanner.Meta {
 	return scanner.Meta{
 		ExitStatusIsError: true,
+		StreamsResults:    true,
 		ID:                "nuclei",
 		Title:             "Nuclei",
 		// What Nuclei can look for, given templates that cover it. Claiming a

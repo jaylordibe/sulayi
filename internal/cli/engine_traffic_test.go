@@ -61,7 +61,7 @@ func TestEnginesUseHalfTheBudgetAndTheirRequestsAreAttributed(t *testing.T) {
 	tr := newEngineTraffic(client, 10)
 	ctx := context.Background()
 
-	tr.begin("nuclei")
+	tr.begin("nuclei", 0)
 	for i := 0; i < 3; i++ {
 		// Out of scope: refused, and not counted against the share.
 		if _, err := tr.send(ctx, "GET", "http://elsewhere.test/", nil, nil); err == nil {
@@ -96,11 +96,53 @@ func TestEnginesUseHalfTheBudgetAndTheirRequestsAreAttributed(t *testing.T) {
 	}
 
 	// The next engine starts clean but shares what is left of the share.
-	tr.begin("zap")
+	tr.begin("zap", 0)
 	if tr.exhausted.Load() {
 		t.Error("a new engine inherited the previous one's exhaustion")
 	}
 	if _, err := tr.send(ctx, "GET", base+"/zap", nil, nil); err == nil || !tr.exhausted.Load() {
 		t.Errorf("the engines' share was spent, yet ZAP's request was sent: %v", err)
+	}
+}
+
+// The first engine cannot spend what the engines after it are owed: each gets
+// an equal part of what is left, and what one leaves goes to the next. On
+// Juice Shop, Nuclei spent the whole share and ZAP, after it, sent nothing.
+func TestEachEngineGetsItsPartOfTheShare(t *testing.T) {
+	client, base, log := trafficClient(t, 12)
+	tr := newEngineTraffic(client, 12) // a share of 6
+	ctx := context.Background()
+
+	send := func(n int) (sent int) {
+		for i := 0; i < n; i++ {
+			if _, err := tr.send(ctx, "GET", base+fmt.Sprintf("/%d", i), nil, nil); err == nil {
+				sent++
+			}
+		}
+		return sent
+	}
+	tr.begin("nuclei", 2) // two more may run: a third of 6
+	if got := send(10); got != 2 || !tr.exhausted.Load() {
+		t.Fatalf("nuclei sent %d, want its 2", got)
+	}
+	tr.begin("zap", 1) // half of the 4 left
+	if got := send(1); got != 1 || tr.exhausted.Load() {
+		t.Fatalf("zap sent %d of 1", got)
+	}
+	tr.begin("schemathesis", 0) // all that is left: 6 - 2 - 1
+	if got := send(10); got != 3 {
+		t.Fatalf("schemathesis sent %d, want the 3 left", got)
+	}
+	if used := client.Usage().Used; used != 6 {
+		t.Errorf("engines used %d, want their share of 6", used)
+	}
+	bySource := map[string]int{}
+	for _, r := range log() {
+		if r.Outcome == "sent" {
+			bySource[r.Source]++
+		}
+	}
+	if bySource["engine:nuclei"] != 2 || bySource["engine:zap"] != 1 || bySource["engine:schemathesis"] != 3 {
+		t.Errorf("sent by engine: %v", bySource)
 	}
 }

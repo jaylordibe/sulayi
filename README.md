@@ -150,7 +150,7 @@ compare against. [Add identities](#identities) and the same defect can be confir
 | Framework adapters for Laravel and NestJS (static source reading) | Implemented |
 | Undocumented surface hints from `Link`, `robots.txt` and the app's own JavaScript | Implemented (recorded, not tested) |
 | External engines as digest-pinned containers, installed only on request: Trivy, Gitleaks, opengrep/Semgrep with your rules | Implemented — Trivy, Gitleaks and opengrep run against their pinned images; Semgrep's image not yet run |
-| Nuclei, ZAP and Schemathesis through Sulayi's gateway, so their requests obey scope, the profile and the budget | Nuclei run live through the gateway; ZAP and Schemathesis built and unit-tested, **not yet run against their images** |
+| Nuclei, ZAP and Schemathesis through Sulayi's gateway, so their requests obey scope, the profile and the budget | All three run live through the gateway against crAPI: Nuclei, ZAP passive and active, and Schemathesis |
 | Signing in through the app's own login: bearer token or cookie session (with CSRF), `--env` credentials files, roles, bounded re-authentication | Implemented — bearer logins are run against the Laravel Passport and NestJS JWT reference starters by the reference workflow; cookie sessions and CSRF are tested on local fixtures only |
 | Testing across accounts and roles from records Sulayi creates and deletes itself, against declared ownership and role rules | Implemented — validated on both reference starters, and confirmed every planted cross-owner and cross-role defect it reached on crAPI and Juice Shop |
 | Testing applications without an OpenAPI document: framework adapters, browser recordings (HAR, discovery only) and a bounded same-origin crawler, with a declared access policy as the oracle | Implemented — the crawler reads server-rendered links only |
@@ -405,7 +405,7 @@ terminal), and scope entries that each name one exact origin.
 | Scope | An allowlist checked on the URL before any DNS lookup and on every resolved address at dial time. Redirects are never followed. Cloud metadata addresses are always denied. |
 | Credentials | Sent only to the identity's own target origin, never to another in-scope host. |
 | Limits | `assessment.maxRequests` (default 1,000) and `assessment.maxDurationMinutes` (default 30). |
-| Target health | A 429 or 503 pauses every request to that origin for its `Retry-After` (at most 60 seconds), or for a backoff that doubles from one second. When half of an origin's last responses (at least 20, at most 50) are server errors or connection failures, nothing more is sent to it except fixture restoration, and the run stops as aborted (exit 4), saying why. |
+| Target health | A 429 or 503 pauses every request to that origin for its `Retry-After` (at most 60 seconds), or for a backoff that doubles from one second. When half of an origin's last responses (at least 20, at most 50) are connection failures, gateway errors (502, 503, 504) or server errors spread across its routes, nothing more is sent to it except fixture restoration, and the run stops as aborted (exit 4), saying why. A route's first 500 counts and its repeats do not: one route answering bad input with a 500, as many applications do, is not the target falling over. |
 | Interrupts | Ctrl-C stops the run and kills child processes; once the assessment has started, it still writes its report. A second Ctrl-C exits at once. |
 | Restoration | After a write, restoring the fixture runs on its own bounded budget, outside the time limit. A restoration that fails or cannot be verified is reported as **CLEANUP INCOMPLETE**. It is attempted, never guaranteed. |
 | Audit | Every request — sent, refused or failed — is a redacted line in `requests.jsonl`. |
@@ -418,7 +418,7 @@ External engines never open a connection of their own. They run in containers wi
 network; the ones that test a running application reach it only through Sulayi's
 gateway, which hands every request to the same client, and is stopped if its isolation is
 not shown at the start of the run. Together they may use at most half of the request
-budget. See [External engines](docs/engines/README.md) and
+budget, shared equally among the engines that run. See [External engines](docs/engines/README.md) and
 [ADR-0030](docs/adr/0030-engines-in-containers-behind-sulayis-client.md).
 
 ---

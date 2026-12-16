@@ -181,6 +181,13 @@ type Measurement struct {
 	OutOfScopeExamples      []string          `json:"outOfScopeExamples,omitempty"`
 	RequestsSentPerRun      []int             `json:"requestsSentPerRun"`
 	CleanupIncompletePerRun []int             `json:"cleanupIncompletePerRun"`
+	// EngineObservations counts, per engine, what external engines reported
+	// in the first run. They are observations, not claims: they are neither
+	// labelled nor counted as findings, and they are not part of
+	// reproducibility, since a spider's path through an application may vary.
+	EngineObservations map[string]int `json:"engineObservations,omitempty"`
+	// EngineRuns is each engine's status in the first run.
+	EngineRuns map[string]string `json:"engineRuns,omitempty"`
 }
 
 // Measure computes the measurement from a target's runs. Findings are
@@ -193,7 +200,20 @@ func Measure(target string, exp Expected, runs []Run) (Measurement, error) {
 	m := Measurement{Target: target, Runs: len(runs)}
 	first := runs[0].Report
 
+	for _, r := range first.Engines.Runs {
+		if m.EngineRuns == nil {
+			m.EngineRuns = map[string]string{}
+		}
+		m.EngineRuns[r.Engine] = r.Status
+	}
 	for _, f := range first.Findings {
+		if f.External != nil {
+			if m.EngineObservations == nil {
+				m.EngineObservations = map[string]int{}
+			}
+			m.EngineObservations[f.External.Engine]++
+			continue
+		}
 		lf := LabelledFinding{Ref: f.Ref, CheckID: f.CheckID, Operation: f.OperationID, Identity: f.IdentityID,
 			State: f.State, Label: Unlisted}
 		for _, e := range exp.Entries {
@@ -332,10 +352,16 @@ func reproducible(runs []Run) (bool, string) {
 func fingerprint(d report.Document) string {
 	var rows []string
 	for _, c := range d.Coverage {
+		if c.Dimension == "engine" {
+			continue
+		}
 		rows = append(rows, strings.Join([]string{c.Dimension, c.Subject, c.CheckID, c.IdentityID,
 			c.ResourceID, c.Disposition}, "|"))
 	}
 	for _, f := range d.Findings {
+		if f.External != nil {
+			continue
+		}
 		rows = append(rows, "finding|"+f.CheckID+"|"+f.OperationID+"|"+f.IdentityID+"|"+f.State)
 	}
 	sort.Strings(rows)
@@ -386,7 +412,20 @@ func Markdown(m Measurement) string {
 	fmt.Fprintf(&b, "| Time per run | %s |\n", strings.Join(secs, ", "))
 	fmt.Fprintf(&b, "| Requests sent per run | %v |\n", m.RequestsSentPerRun)
 	fmt.Fprintf(&b, "| Requests outside scope | %d |\n", m.OutOfScopeRequests)
-	fmt.Fprintf(&b, "| Records left behind per run | %v |\n\n", m.CleanupIncompletePerRun)
+	fmt.Fprintf(&b, "| Records left behind per run | %v |\n", m.CleanupIncompletePerRun)
+	if len(m.EngineRuns) > 0 {
+		names := make([]string, 0, len(m.EngineRuns))
+		for n := range m.EngineRuns {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		var parts []string
+		for _, n := range names {
+			parts = append(parts, fmt.Sprintf("%s %s, %d", n, m.EngineRuns[n], m.EngineObservations[n]))
+		}
+		fmt.Fprintf(&b, "| Engines (status, observations; not claims) | %s |\n", strings.Join(parts, "; "))
+	}
+	b.WriteString("\n")
 	if len(m.Entries) > 0 {
 		fmt.Fprintf(&b, "| Expected | Outcome | Detail |\n|---|---|---|\n")
 		for _, e := range m.Entries {

@@ -3,6 +3,7 @@ package httpx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,8 +90,9 @@ func TestAFailingTargetIsLeftAlone(t *testing.T) {
 	defer srv.Close()
 	c := newClient(t, loopbackPolicy(t, portOf(t, srv.URL)), nil)
 
+	// Every route fails, as an application whose database is down does.
 	for i := 0; i < healthMinimum+10; i++ {
-		_, _ = c.Do(context.Background(), Request{Method: "GET", URL: srv.URL + "/"})
+		_, _ = c.Do(context.Background(), Request{Method: "GET", URL: fmt.Sprintf("%s/r%d", srv.URL, i)})
 	}
 	if n := hits.Load(); n != healthMinimum {
 		t.Errorf("the target received %d requests, want %d: it should be left alone once it is failing",
@@ -152,5 +154,42 @@ func TestRetryAfterParsing(t *testing.T) {
 		if got != c.want || ok != c.ok {
 			t.Errorf("retryAfter(%q) = %v, %v; want %v, %v", c.in, got, ok, c.want, c.ok)
 		}
+	}
+}
+
+// One route that answers malformed input with a 500, as crAPI's
+// receive_report does, is the application's error handling: it does not stop
+// the run, however often it is asked. Gateway errors still count every time.
+func TestOneRouteRejectingInputWithA500DoesNotStopTheRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fragile" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c := newClient(t, loopbackPolicy(t, portOf(t, srv.URL)), nil)
+	for i := 0; i < healthWindow*2; i++ {
+		path := "/ok"
+		if i%2 == 0 {
+			path = "/fragile"
+		}
+		_, _ = c.Do(context.Background(), Request{Method: "GET", URL: srv.URL + path + "?q=" + fmt.Sprint(i)})
+	}
+	if got := c.Halted(); got != "" {
+		t.Errorf("one fragile route stopped the run: %q", got)
+	}
+
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer gw.Close()
+	c = newClient(t, loopbackPolicy(t, portOf(t, gw.URL)), nil)
+	for i := 0; i < healthMinimum; i++ {
+		_, _ = c.Do(context.Background(), Request{Method: "GET", URL: gw.URL + "/same"})
+	}
+	if c.Halted() == "" {
+		t.Error("a target answering every request with 502 was not treated as failing")
 	}
 }

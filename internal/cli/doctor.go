@@ -252,24 +252,3 @@ func loadConfigIfPresent(configPath string) (config.Config, error) {
 	}
 	return config.Load(path)
 }
-
-// wrapIndented breaks text into lines of at most width characters, each
-// prefixed with indent.
-func wrapIndented(text string, width int, indent string) string {
-	var b strings.Builder
-	line := ""
-	for _, w := range strings.Fields(text) {
-		if line != "" && len(line)+1+len(w) > width {
-			b.WriteString(indent + line + "\n")
-			line = ""
-		}
-		if line != "" {
-			line += " "
-		}
-		line += w
-	}
-	if line != "" {
-		b.WriteString(indent + line + "\n")
-	}
-	return b.String()
-}

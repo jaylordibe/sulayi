@@ -14,10 +14,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jaylordibe/sulayi/internal/container"
 	"github.com/jaylordibe/sulayi/internal/engines"
@@ -65,12 +64,13 @@ func (Engine) RequiredProfile(scanner.Settings) model.Profile { return model.Pro
 func (Engine) Prerequisite(scanner.Target, scanner.Settings) string { return "" }
 
 // Invocation builds the container run. Schemathesis 4's command line is
-// documented at schemathesis.readthedocs.io/en/stable/reference/cli/.
+// documented at schemathesis.readthedocs.io/en/stable/reference/cli/, and
+// every option here was checked against the pinned image's own `run --help`.
 func (Engine) Invocation(
 	t scanner.Target, s scanner.Settings, _ engines.Resolved, w scanner.Workspace,
 ) (scanner.Invocation, error) {
 	if t.BaseURL == "" || t.SpecPath == "" {
-		return scanner.Invocation{}, errors.New("Schemathesis needs a target and an OpenAPI document")
+		return scanner.Invocation{}, errors.New("a target and an OpenAPI document are needed")
 	}
 	spec, err := filepath.Abs(t.SpecPath)
 	if err != nil {
@@ -85,10 +85,6 @@ func (Engine) Invocation(
 	}
 	specIn := containerSpec + "/openapi" + ext
 
-	budget := s.Timeout() - 30*time.Second
-	if budget < time.Minute {
-		budget = time.Minute
-	}
 	phases := "examples,coverage,fuzzing"
 	if t.Profile == model.ProfileAggressive {
 		phases += ",stateful"
@@ -103,9 +99,19 @@ func (Engine) Invocation(
 		"--phases", phases,
 		"--max-examples", "20",
 		"--request-timeout", "10",
-		"--max-time", strconv.Itoa(int(budget / time.Second)),
+		// No --max-time: with one, fuzzing repeats until the time is spent
+		// and the run's memory grows with it until the container is killed
+		// (seen live on crAPI at 2 GiB). Each phase runs once, bounded by
+		// --max-examples; the engine's timeout still bounds the whole run.
 		"--seed", seed,
 		"--generation-deterministic",
+		// One worker: load on the target stays what pacing allows, and
+		// memory stays bounded. (Deterministic generation already keeps no
+		// example database; Schemathesis refuses one alongside it.)
+		"--workers", "1",
+		// The coverage report is written to the working directory, which is
+		// read-only; it goes to the workspace and is not read.
+		"--coverage-report-html-path", containerWork + "/schema-coverage.html",
 		"--report", "junit",
 		"--report-junit-path", containerWork + "/" + junitFile,
 	}
@@ -162,7 +168,7 @@ func (Engine) Normalize(
 ) (scanner.Normalized, error) {
 	raw, err := scanner.ReadOutput(w, junitFile)
 	if err != nil {
-		return scanner.Normalized{}, fmt.Errorf("Schemathesis wrote no report: %v", err)
+		return scanner.Normalized{}, fmt.Errorf("no report was written: %v", err)
 	}
 	var doc junit
 	if err := xml.Unmarshal(raw, &doc); err != nil {
@@ -179,24 +185,29 @@ func (Engine) Normalize(
 		for _, c := range su.Cases {
 			errored += len(c.Errors)
 			for _, f := range c.Failures {
-				title := firstLine(firstNonEmpty(f.Message, f.Type, f.Text))
-				if title == "" {
-					title = "check failed"
-				}
 				evidence := strings.TrimSpace(f.Text)
 				if len(evidence) > maxEvidence {
 					evidence = evidence[:maxEvidence]
 				}
-				out.Observations = append(out.Observations, scanner.Observation{
-					RuleID:   ruleID(f.Message + " " + f.Type + " " + title),
-					RuleName: title,
-					// The operation, as Schemathesis names it: "GET /items".
-					Location: c.Name,
-					Detail:   fmt.Sprintf("Schemathesis: %s on %s", title, c.Name),
-					// Failure text quotes the target's response; the caller
-					// sanitizes and redacts it before anything is kept.
-					Evidence: evidence,
-				})
+				// One failure element carries every failure code found on
+				// the operation, comma-separated in its message.
+				for _, code := range failureCodes(f.Message) {
+					k := kindOf(code)
+					out.Observations = append(out.Observations, scanner.Observation{
+						RuleID:   k.check,
+						RuleName: k.title,
+						// The code tells two failures of one check apart,
+						// such as ST101 and ST102 on one operation.
+						Variant: code,
+						// The operation, as Schemathesis names it: "GET /items".
+						Location: c.Name,
+						Detail:   fmt.Sprintf("Schemathesis %s: %s on %s", code, k.title, c.Name),
+						// Failure text quotes the target's response; the
+						// caller sanitizes and redacts it before anything is
+						// kept.
+						Evidence: evidence,
+					})
+				}
 			}
 		}
 	}
@@ -213,34 +224,46 @@ func (Engine) Normalize(
 	return out, nil
 }
 
-// ruleID names the check that failed, from the checks this integration runs.
-// It is never built from the failure text, which quotes the target's
-// response, because a rule id becomes part of a finding's id.
-func ruleID(text string) string {
-	t := strings.ToLower(text)
-	switch {
-	case strings.Contains(t, "not_a_server_error") || strings.Contains(t, "server error"):
-		return "not_a_server_error"
-	case strings.Contains(t, "negative_data_rejection") || strings.Contains(t, "schema-violating") ||
-		strings.Contains(t, "accepted") && strings.Contains(t, "invalid"):
-		return "negative_data_rejection"
-	}
-	return "check_failed"
+// kind is what a Schemathesis failure code means: the check that raised it and
+// the title Schemathesis gives it.
+type kind struct{ check, title string }
+
+// kinds are the failure codes the checks this integration runs can raise, as
+// schemathesis/core/failures.py in the pinned 4.36.1 image defines them.
+var kinds = map[string]kind{
+	"ST101": {"not_a_server_error", "Server error"},
+	"ST102": {"not_a_server_error", "Server error on undeclared request Content-Type"},
+	"ST121": {"not_a_server_error", "Server error on Accept header"},
+	"ST201": {"negative_data_rejection", "Schema-violating request accepted"},
 }
 
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
-		s = s[:i]
-	}
-	return strings.TrimSpace(strings.TrimLeft(s, "-*# "))
-}
+// codePattern is the shape of a failure code. Anything else in the message is
+// dropped: rule ids and variants become part of a finding's id, and are never
+// built from text the target could influence.
+var codePattern = regexp.MustCompile(`^ST[0-9]{3}$`)
 
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if strings.TrimSpace(v) != "" {
-			return v
+// failureCodes reads the codes in a failure's message, "ST101, ST201". A
+// message with none, from a version that formats it otherwise, still yields
+// one observation.
+func failureCodes(message string) []string {
+	var codes []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(message, ",") {
+		c := strings.TrimSpace(part)
+		if codePattern.MatchString(c) && !seen[c] {
+			seen[c] = true
+			codes = append(codes, c)
 		}
 	}
-	return ""
+	if len(codes) == 0 {
+		codes = []string{"unknown"}
+	}
+	return codes
+}
+
+func kindOf(code string) kind {
+	if k, ok := kinds[code]; ok {
+		return k
+	}
+	return kind{"check_failed", "Check failed"}
 }

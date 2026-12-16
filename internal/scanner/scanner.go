@@ -63,6 +63,12 @@ type Meta struct {
 	// the scan failed partway, and results it did produce are kept but claim
 	// no coverage.
 	ExitStatusIsError bool
+	// StreamsResults says the engine writes each result to standard output
+	// as it finds it. Such an engine is stopped once its part of the request
+	// budget is spent, since nothing it asks for after that is sent, and what
+	// it reported until then is imported as a partial result. An engine that
+	// writes its report only at the end is left to finish instead.
+	StreamsResults bool
 	// ID is the engine's registry identifier, e.g. "nuclei".
 	ID string
 	// Title is a human name for reports.

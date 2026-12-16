@@ -19,7 +19,7 @@ number of engines is not a goal.
 | opengrep | Static analysis with cross-function taint | LGPL-2.1 (invoked, not linked) | v2.1.0 (2026-11-25) | Keyless cosign signature per binary | Offline, source mounted read-only |
 | Trivy | Vulnerable dependencies, container images, infrastructure as code | Apache-2.0 | v0.77.0 (2026-12-01) | Sigstore bundle per artefact | Offline with a pinned database |
 | Gitleaks | Secrets, including git history | MIT | v8.30.1 (2026-03-21) | `*_checksums.txt` | Offline, source mounted read-only |
-| Schemathesis | Specification-driven robustness testing (server errors, schema violations) | MIT | v4.36.1 (2026-12-14) | None on GitHub; image on Docker Hub | Through the gateway; reads only under `standard`, every method under `aggressive` — **provisional**: its argument vector follows the v4 CLI reference and has not yet been run against the pinned image |
+| Schemathesis | Specification-driven robustness testing (server errors, schema violations) | MIT | v4.36.1 (2026-12-14) | None on GitHub; image on Docker Hub | Through the gateway; reads only under `standard`, every method under `aggressive` ; run live against crAPI through the gateway, its arguments checked against the pinned image's `run --help` |
 
 Notes that shaped the integrations:
 

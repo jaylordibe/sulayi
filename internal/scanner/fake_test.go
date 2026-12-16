@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jaylordibe/sulayi/internal/container"
 	"github.com/jaylordibe/sulayi/internal/engines"
@@ -29,10 +30,19 @@ type fakeRuntime struct {
 	runs   []container.RunSpec
 	result proc.Result
 	err    error
+	// untilCancelled makes Run block until its context ends, as a container
+	// that never finishes does, and return what it wrote until then.
+	untilCancelled bool
 }
 
-func (f *fakeRuntime) Run(_ context.Context, s container.RunSpec) (proc.Result, error) {
+func (f *fakeRuntime) Run(ctx context.Context, s container.RunSpec) (proc.Result, error) {
 	f.runs = append(f.runs, s)
+	if f.untilCancelled {
+		<-ctx.Done()
+		r := f.result
+		r.Cancelled = true
+		return r, errors.New("cancelled before it finished")
+	}
 	return f.result, f.err
 }
 
@@ -43,13 +53,22 @@ type fakeEngine struct {
 	prereq  string
 	// exitIsError makes the fake declare ExitStatusIsError.
 	exitIsError bool
-	normalize   func(stdout []byte, w Workspace, p Provenance) (Normalized, error)
+	// id overrides the fake's id, "fake".
+	id string
+	// streams makes the fake declare StreamsResults.
+	streams   bool
+	normalize func(stdout []byte, w Workspace, p Provenance) (Normalized, error)
 	// invocation lets a test try to choose what the runner owns.
 	invocation func(w Workspace) container.RunSpec
 }
 
 func (f *fakeEngine) Meta() Meta {
-	return Meta{ID: "fake", Title: "Fake", Capabilities: f.caps, Unlocks: "nothing", ExitStatusIsError: f.exitIsError}
+	id := f.id
+	if id == "" {
+		id = "fake"
+	}
+	return Meta{ID: id, Title: "Fake", Capabilities: f.caps, Unlocks: "nothing", ExitStatusIsError: f.exitIsError,
+		StreamsResults: f.streams}
 }
 
 func (f *fakeEngine) RequiredProfile(Settings) model.Profile {
@@ -194,7 +213,7 @@ func TestATargetFacingEngineIsNeverStartedWithoutTheGateway(t *testing.T) {
 			case required && p == model.ProfileSafe:
 				f.opts.NoGateway = "this build has no gateway image"
 			case required:
-				f.opts.Gateway = func(context.Context, string) (Gateway, error) {
+				f.opts.Gateway = func(context.Context, string, int) (Gateway, error) {
 					return Gateway{}, errors.New("the gateway's network namespace is not isolated on this machine")
 				}
 			}
@@ -217,7 +236,7 @@ func TestATargetFacingEngineIsNeverStartedWithoutTheGateway(t *testing.T) {
 
 	f := newFixture(oneResult)
 	f.opts.Registry = fakeRegistry(engines.NetworkGateway)
-	f.opts.Gateway = func(context.Context, string) (Gateway, error) {
+	f.opts.Gateway = func(context.Context, string, int) (Gateway, error) {
 		return Gateway{Name: "sulayi-gw-run", CACert: []byte("-----BEGIN CERTIFICATE-----\n")}, nil
 	}
 	var cert []byte
@@ -241,7 +260,7 @@ func TestATargetFacingEngineIsNeverStartedWithoutTheGateway(t *testing.T) {
 func TestTheGatewayIsStartedOnlyForAnEngineThatWillRun(t *testing.T) {
 	f := newFixture(oneResult)
 	f.opts.Registry = fakeRegistry(engines.NetworkGateway)
-	f.opts.Gateway = func(context.Context, string) (Gateway, error) {
+	f.opts.Gateway = func(context.Context, string, int) (Gateway, error) {
 		t.Error("the gateway was started for an engine that is not installed")
 		return Gateway{}, nil
 	}
@@ -269,7 +288,7 @@ func TestTheGatewayIsStartedOnlyForAnEngineThatWillRun(t *testing.T) {
 func TestAnEngineWhoseRequestsRanOutIsPartial(t *testing.T) {
 	f := newFixture(oneResult)
 	f.opts.Registry = fakeRegistry(engines.NetworkGateway)
-	f.opts.Gateway = func(context.Context, string) (Gateway, error) {
+	f.opts.Gateway = func(context.Context, string, int) (Gateway, error) {
 		return Gateway{Name: "sulayi-gw-run", Exhausted: func() bool { return true }}, nil
 	}
 	out := f.run()
@@ -284,7 +303,7 @@ func TestAnEngineWhoseRequestsRanOutIsPartial(t *testing.T) {
 // An engine that reads only local input never starts the gateway.
 func TestAnOfflineEngineNeverStartsTheGateway(t *testing.T) {
 	f := newFixture(oneResult)
-	f.opts.Gateway = func(context.Context, string) (Gateway, error) {
+	f.opts.Gateway = func(context.Context, string, int) (Gateway, error) {
 		t.Fatal("the gateway was started for an engine with no network")
 		return Gateway{}, nil
 	}
@@ -632,5 +651,94 @@ func TestARepeatedResultIsOneFinding(t *testing.T) {
 		if got := c.Capable[cap]; len(got) != 1 || got[0] != f.engine.Meta().ID {
 			t.Errorf("capability %q: %v", cap, got)
 		}
+	}
+}
+
+// An engine's diagnostics keep their end, where it says why it failed, not
+// the start-up noise before it.
+func TestDiagnosticsKeepTheirEnd(t *testing.T) {
+	f := newFixture(oneResult)
+	f.runtime.result.Stderr = strings.Repeat("start-up noise ", 2000) + "ERROR the plan failed: é"
+	out := f.run()
+	if !strings.HasSuffix(out.Stderr, "ERROR the plan failed: é") || len(out.Stderr) > MaxStringBytes+len("…") {
+		t.Errorf("diagnostics lost their end or their bound: %d bytes, ends %q", len(out.Stderr),
+			out.Stderr[len(out.Stderr)-40:])
+	}
+}
+
+// Each engine is told how many target-facing engines may still run after it,
+// counting only those that are enabled, have their inputs and are permitted by
+// the profile, so its part of the engines' share is neither too large nor
+// needlessly small.
+func TestRunAllCountsTheGatewayEnginesStillToCome(t *testing.T) {
+	entry := func(id string, network engines.Network, inputs ...string) engines.Engine {
+		return engines.Engine{ID: id, Network: network, Inputs: inputs}
+	}
+	reg := engines.Registry{Engines: []engines.Engine{
+		entry("first", engines.NetworkGateway, "target"),
+		entry("offline", engines.NetworkNone, "target"),
+		entry("needs-spec", engines.NetworkGateway, "target", "spec"),
+		entry("off", engines.NetworkGateway, "target"),
+		entry("aggressive", engines.NetworkGateway, "target"),
+		entry("last", engines.NetworkGateway, "target"),
+	}}
+	off := false
+	rs := []Registered{
+		{Engine: &fakeEngine{id: "first"}},
+		{Engine: &fakeEngine{id: "offline"}},
+		{Engine: &fakeEngine{id: "needs-spec"}},
+		{Engine: &fakeEngine{id: "off"}, Settings: Settings{Enabled: &off}},
+		{Engine: &fakeEngine{id: "aggressive", profile: model.ProfileAggressive}},
+		{Engine: &fakeEngine{id: "last"}},
+	}
+	target := Target{BaseURL: "http://127.0.0.1:1", Profile: model.ProfileStandard}
+	if n := mayUseGateway(rs[1:], target, reg); n != 1 {
+		t.Errorf("after the first engine, %d may use the gateway; want 1 (last)", n)
+	}
+	target.SpecPath, target.Profile = "/spec.yaml", model.ProfileAggressive
+	if n := mayUseGateway(rs[1:], target, reg); n != 3 {
+		t.Errorf("with a document and the aggressive profile, %d; want 3", n)
+	}
+}
+
+// An engine that streams its results is stopped once its part of the budget is
+// spent, rather than left asking for requests that are no longer sent until
+// its time runs out, and what it reported is kept as partial. On Juice Shop,
+// Nuclei spent its part and then ran for ten minutes, and everything it had
+// found was discarded with its timeout.
+func TestAStreamingEngineIsStoppedOnceItsPartIsSpent(t *testing.T) {
+	defer func(g time.Duration) { spentGrace = g }(spentGrace)
+	spentGrace = 10 * time.Millisecond
+
+	f := newFixture(oneResult)
+	f.engine.streams = true
+	f.runtime.untilCancelled = true
+	f.opts.Registry = fakeRegistry(engines.NetworkGateway)
+	f.opts.Gateway = func(context.Context, string, int) (Gateway, error) {
+		return Gateway{Name: "sulayi-gw-run", Exhausted: func() bool { return true }}, nil
+	}
+	done := make(chan Outcome, 1)
+	go func() { done <- f.run() }()
+	select {
+	case out := <-done:
+		if out.Status != StatusPartial || len(out.Observations) != 1 {
+			t.Fatalf("%s (%s), %d observations", out.Status, out.Detail, len(out.Observations))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the engine was not stopped once its part of the budget was spent")
+	}
+
+	// An operator's cancellation is still a cancellation, not a spent share.
+	g := newFixture(oneResult)
+	g.engine.streams = true
+	g.runtime.untilCancelled = true
+	g.opts.Registry = fakeRegistry(engines.NetworkGateway)
+	g.opts.Gateway = func(context.Context, string, int) (Gateway, error) {
+		return Gateway{Name: "sulayi-gw-run", Exhausted: func() bool { return false }}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if out := Run(ctx, g.engine, g.target, g.settings, g.opts); out.Status != StatusBlocked {
+		t.Errorf("a cancelled run was %s (%s)", out.Status, out.Detail)
 	}
 }

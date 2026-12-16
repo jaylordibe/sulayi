@@ -234,3 +234,103 @@ Scored against the same expected files as entry 2 (Juice Shop SHA-256
 `b13d83399905aa063343618962aae91ac13e9e37e06e9f8474e4ed3e5ea4a009`, crAPI
 `36513d88fef6e5159a91895e5de84d83142aec7a8c0366b06805046dff4ba1c3`). The
 measurements, reports and request logs are the run's artifacts.
+
+## Entry 4 — 2026-12-16, built from the commit that adds this entry
+
+A local run, on Docker Desktop for macOS (arm64), not the measurement workflow: its
+artifacts are not published, and the scorer's output is summarised here. Same pinned target
+versions, digests and ground truth as entries 1 to 3. What changed is the capability under
+test: external engines ([ADR-0030](../adr/0030-engines-in-containers-behind-sulayis-client.md)).
+Each target was run three times with every engine disabled (the native control) and three
+times with the engines that apply selected automatically: ZAP 2.17.1 passive and Nuclei
+3.11.1 (templates 10.5.4) on both, and Schemathesis 4.36.1 on crAPI, which has a document on
+disk. Trivy, Gitleaks and opengrep read source code, and neither configuration names any; they
+were run separately and are not part of this entry.
+
+### Summary
+
+**Engines changed none of Sulayi's own results: the same findings, the same detection, no
+false positive and no request outside scope, with and without them, reproducible in every
+leg.** What the engines report is counted as observations, never scored as findings, and kept
+out of the reproducibility check: a spider's path varies, and ZAP reported 15, 15 and 14 on
+Juice Shop's three runs.
+
+| Target | Engines | Findings | Detection | Coverage | Reproducible | Native time | Engine time | Requests | Outside scope |
+|---|---|---|---|---|---|---|---|---|---|
+| Juice Shop | off | 2, both true | 1 of 6 | 29 of 204 | yes, 3 runs | 15s | — | 321–322 | 0 |
+| Juice Shop | on | 2, both true | 1 of 6 | 30 of 206 | yes, 3 runs | 15s | 71s | 666–667 | 0 |
+| crAPI | off | 5, all true | 4 of 4 | 65 of 316 | yes, 3 runs | 32s | — | 335 | 0 |
+| crAPI | on | 5, all true | 4 of 4 | 66 of 319 | yes, 3 runs | 31–32s | 98–100s | 835 | 0 |
+
+Coverage grows by the engine rows: ZAP executed, Nuclei (and on crAPI Schemathesis) partial.
+Engine time is the engines' own run time; the gateway's start and isolation check add a few
+seconds.
+
+| Target | Engine | Status | Requests sent | Observations |
+|---|---|---|---|---|
+| Juice Shop | Nuclei | partial: stopped once its part of the budget was spent | 250 | 0 |
+| Juice Shop | ZAP passive | completed | 95 | 15, 15, 14 |
+| crAPI | Nuclei | partial, as above | 166 | 0 |
+| crAPI | ZAP passive | completed | 9 | 15 |
+| crAPI | Schemathesis | partial, as above | 325 | 3 |
+
+Under the default budget of 1,000 requests, the engines' half is 500, split among them. That
+is a few hundred requests for Nuclei against 12,229 HTTP templates, so its zero says nothing
+about either application; a meaningful Nuclei scan needs a far larger `maxRequests` or a
+narrower template set. ZAP's observations are its passive header rules (framing, MIME
+sniffing, CSP, the `Server` header). Schemathesis's three are crAPI's two operations that
+answer a malformed request with a 500 (`receive_report`, and `dashboard` on an undeclared
+content type) and one that accepted invalid input (`orders/{order_id}`). None maps to an
+expected entry, and none is a claim. ZAP's active mode was also run once against crAPI, under
+the aggressive profile: it completed through the gateway with 510 requests, one refused, and
+nothing left behind. Its active rules reported a User-Agent fuzzing difference and a `.env`
+response, both observed.
+
+### Defects this entry found
+
+Each is fixed in the commit that adds this entry, with a test that fails without the fix.
+
+1. **A route that answers bad input with a 500 stopped the run.** The first native crAPI run
+   on `1522317` ended as aborted (exit 4): 25 of its last 50 responses were failures. Of its
+   68 server errors, 50 came from one route, `receive_report`, which answers a malformed query
+   with a 500; 107 more ended in an error without a response, which may have contributed. The health guard counted every repeat. A
+   route's first 500 now counts and its repeats do not; gateway errors and connection failures
+   count every time (`httpx.TestOneRouteRejectingInputWithA500DoesNotStopTheRun`).
+2. **The first engine could spend the whole engines' share.** Nuclei used all 500 requests on
+   Juice Shop; ZAP, after it, had none and exited 2. Each target-facing engine is now allotted
+   an equal part of what is left, among itself and those that may still run after it
+   (`cli.TestEachEngineGetsItsPartOfTheShare`,
+   `scanner.TestRunAllCountsTheGatewayEnginesStillToCome`).
+3. **An engine that had spent its part ran until its timeout, and lost its results.** Nuclei
+   spent its part (with the fix it is stopped 46 seconds in, 15 of them grace), kept running
+   until its ten-minute timeout, and everything it had reported was discarded with it. An engine that streams its results is now stopped 15 seconds
+   after its part is spent, and what it reported is kept as partial
+   (`scanner.TestAStreamingEngineIsStoppedOnceItsPartIsSpent`).
+4. **The gateway's own refusals looked like the target failing.** A request the gateway did
+   not send was answered 503, and Schemathesis reported a server error on 12 more crAPI
+   operations; the three checked in the request log (`products`, `mechanic`, `vehicles`) had
+   answered its requests only with 200, 401 and 406. It is now answered 429
+   (`gateway.TestWhatSulayiDoesNotSendIsAnsweredByTheGateway`), and the 12 are gone.
+5. **Schemathesis was killed for memory.** With a time budget it fuzzes until the time is
+   spent, and its memory reached the container's 2 GiB. No time budget is passed now; each
+   phase runs once, and the run peaked at 322 MiB (`schemathesis.TestNoTimeBudgetIsPassed`).
+6. **Schemathesis results were misread.** Its JUnit report lists failure codes (`ST101`,
+   `ST201`), not check names, so every result was filed as an unnamed failure. Codes are read
+   from a fixed table (`schemathesis.TestNormalize`).
+7. **Engine diagnostics kept their start, not their end.** ZAP's JVM start-up output filled
+   the 4 KiB kept, and the reason it exited was cut off. The end is kept now
+   (`scanner.TestDiagnosticsKeepTheirEnd`).
+
+### Not run
+
+The NestJS and Laravel starters: booting them needs a database seed or reset step that this
+local session was not permitted to run. Nothing they exercise natively changed, and both
+remain in the reference-applications workflow.
+
+### Provenance
+
+Scored against the same expected files as entries 2 and 3 (Juice Shop SHA-256
+`b13d83399905aa063343618962aae91ac13e9e37e06e9f8474e4ed3e5ea4a009`, crAPI
+`36513d88fef6e5159a91895e5de84d83142aec7a8c0366b06805046dff4ba1c3`). The scorer printed the
+parent commit, `1522317`; every leg was built from the working tree that became this entry's
+commit, from one build.

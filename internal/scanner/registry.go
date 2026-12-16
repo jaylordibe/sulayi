@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/jaylordibe/sulayi/internal/engines"
 	"github.com/jaylordibe/sulayi/internal/model"
 )
 
@@ -53,12 +54,12 @@ const DimensionEngine = "engine"
 // browser or a scan of an entire application, and running them concurrently
 // multiplies the load on a target somebody is running, for no benefit: nothing
 // needs the results until the assessment finishes.
-func RunAll(ctx context.Context, engines []Registered, t Target, opts Options) Collection {
+func RunAll(ctx context.Context, registered []Registered, t Target, opts Options) Collection {
 	c := Collection{Capable: map[Capability][]string{}}
 	covered := map[Capability]bool{}
 	seen := map[string]bool{}
 
-	for _, r := range engines {
+	for i, r := range registered {
 		meta := r.Engine.Meta()
 		for _, cap := range meta.Capabilities {
 			c.Capable[cap] = append(c.Capable[cap], meta.ID)
@@ -71,7 +72,9 @@ func RunAll(ctx context.Context, engines []Registered, t Target, opts Options) C
 					"classes it would have covered remain unassessed",
 			}
 		} else {
-			out = Run(ctx, r.Engine, t, r.Settings, opts)
+			o := opts
+			o.gatewayEnginesAfter = mayUseGateway(registered[i+1:], t, opts.Registry)
+			out = Run(ctx, r.Engine, t, r.Settings, o)
 		}
 		c.Outcomes = append(c.Outcomes, out)
 
@@ -175,4 +178,27 @@ func (c Collection) Statement() string {
 			"unassessed however few results this report contains."
 	}
 	return s
+}
+
+// mayUseGateway counts the engines that may reach the target through the
+// gateway: enabled, target-facing, with their inputs and prerequisites met and
+// permitted by the profile. Whether one is installed is not known until it is
+// reached; one that is not leaves its part to the engines after it.
+func mayUseGateway(rs []Registered, t Target, reg engines.Registry) int {
+	n := 0
+	for _, r := range rs {
+		meta := r.Engine.Meta()
+		entry, ok := reg.Engine(meta.ID)
+		if !ok || entry.Network != engines.NetworkGateway || r.Settings.Disabled() {
+			continue
+		}
+		if missingInput(entry, t) != "" || r.Engine.Prerequisite(t, r.Settings) != "" {
+			continue
+		}
+		if allowed, _ := model.GateProfile(t.Profile, r.Engine.RequiredProfile(r.Settings)); !allowed {
+			continue
+		}
+		n++
+	}
+	return n
 }

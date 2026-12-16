@@ -151,3 +151,27 @@ func TestUnreachedSaysWhetherTheOperationWasThere(t *testing.T) {
 		t.Errorf("absent operation: %q", m.Entries[1].Detail)
 	}
 }
+
+// Engine results are observations: they are counted per engine, never
+// labelled as findings, and do not decide reproducibility.
+func TestEngineObservationsAreCountedNotScored(t *testing.T) {
+	obs := func(engine string) report.Finding {
+		return report.Finding{ID: engine + ":r:x", CheckID: engine + ":r", State: "observed",
+			External: &report.ExternalSource{Engine: engine, RuleID: "r"}}
+	}
+	run := func(extra int) Run {
+		d := report.Document{Engines: report.EngineAccount{Runs: []report.EngineRun{{Engine: "zap", Status: "completed"}}}}
+		for i := 0; i < extra; i++ {
+			d.Findings = append(d.Findings, obs("zap"))
+		}
+		return Run{Report: d}
+	}
+	m, err := Measure("control", Expected{}, []Run{run(2), run(3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Findings) != 0 || m.FalsePositives != 0 || m.EngineObservations["zap"] != 2 ||
+		m.EngineRuns["zap"] != "completed" || !m.Reproducible {
+		t.Errorf("%+v", m)
+	}
+}

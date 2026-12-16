@@ -97,14 +97,19 @@ func (e *engineEnvironment) detect(ctx context.Context) (*container.Runtime, err
 // engineTraffic is how what engines ask for reaches Sulayi's client: as the
 // anonymous identity, attributed in the request log to the engine running, and
 // within a share of the run's request budget, so the native checks that run
-// after the engines always have theirs.
+// after the engines always have theirs. Each engine gets an equal part of what
+// is left of the share, so the first engine cannot spend what the ones after
+// it are owed.
 type engineTraffic struct {
 	client *httpx.Client
 	// limit is the engines' share of the budget; zero means unlimited, as
 	// the budget itself is.
 	limit int64
 
-	sent      atomic.Int64
+	sent atomic.Int64
+	// until is the running engine's allotment, as a total of sent: it stops
+	// when sent passes it.
+	until     atomic.Int64
 	engine    atomic.Value // string
 	exhausted atomic.Bool
 }
@@ -121,18 +126,25 @@ func newEngineTraffic(client *httpx.Client, maxRequests int) *engineTraffic {
 	return t
 }
 
-// begin attributes what follows to an engine.
-func (t *engineTraffic) begin(engine string) {
+// begin attributes what follows to an engine, and allots it an equal part of
+// what is left of the engines' share, divided among itself and the after
+// target-facing engines that may still run once it is done.
+func (t *engineTraffic) begin(engine string, after int) {
 	t.engine.Store(engine)
 	t.exhausted.Store(false)
+	if t.limit > 0 {
+		used := t.sent.Load()
+		t.until.Store(used + (t.limit-used)/int64(after+1))
+	}
 }
 
 func (t *engineTraffic) send(ctx context.Context, method, u string, header map[string][]string,
 	body []byte) (model.Exchange, error) {
-	if t.limit > 0 && t.sent.Add(1) > t.limit {
+	if t.limit > 0 && t.sent.Add(1) > t.until.Load() {
+		t.sent.Add(-1)
 		t.exhausted.Store(true)
 		err := &httpx.ErrNotSent{Err: fmt.Errorf("external engines may use %d of this run's requests, "+
-			"and have used them", t.limit)}
+			"shared among the engines that run, and this engine has used its part", t.limit)}
 		return model.Exchange{Request: model.CapturedRequest{Method: method}, Err: err.Error()}, err
 	}
 	ex, err := t.client.Do(ctx, httpx.Request{Method: method, URL: u, Header: header, Body: body,
@@ -165,7 +177,7 @@ func (e *engineEnvironment) options(runID string, traffic *engineTraffic) scanne
 		Registry:  e.registry,
 		RunID:     runID,
 		NoGateway: noGateway,
-		Gateway: func(ctx context.Context, engine string) (scanner.Gateway, error) {
+		Gateway: func(ctx context.Context, engine string, after int) (scanner.Gateway, error) {
 			e.gwOnce.Do(func() {
 				rt, err := e.detect(ctx)
 				if err != nil {
@@ -179,7 +191,7 @@ func (e *engineEnvironment) options(runID string, traffic *engineTraffic) scanne
 			if e.gwErr != nil {
 				return scanner.Gateway{}, e.gwErr
 			}
-			traffic.begin(engine)
+			traffic.begin(engine, after)
 			return scanner.Gateway{Name: e.gw.Name(), CACert: e.gw.CACert(), Exhausted: traffic.exhausted.Load}, nil
 		},
 		Runtime: func(ctx context.Context) (scanner.Containers, error) {

@@ -141,7 +141,7 @@ type leak struct {
 func (Engine) Normalize(stdout []byte, _ scanner.Workspace, p scanner.Provenance, _ scanner.Settings) (scanner.Normalized, error) {
 	body := strings.TrimSpace(string(stdout))
 	if body == "" {
-		return scanner.Normalized{}, errors.New("Gitleaks produced no report")
+		return scanner.Normalized{}, errors.New("no report was produced")
 	}
 	var leaks []leak
 	if err := json.Unmarshal([]byte(body), &leaks); err != nil {

@@ -300,7 +300,9 @@ func TestWhatSulayiDoesNotSendIsAnsweredByTheGateway(t *testing.T) {
 	}{
 		{&httpx.ErrOutOfScope{Target: "http://other.test/", Reason: "host not in scope"}, 403, "refused"},
 		{&httpx.ErrRefused{Method: "DELETE", Target: "http://target.test/", Reason: "safe profile"}, 403, "refused"},
-		{&httpx.ErrBudgetExceeded{Limit: 10}, 503, "not-sent"},
+		// Not a 5xx: an engine would report it as the target failing.
+		{&httpx.ErrBudgetExceeded{Limit: 10}, 429, "not-sent"},
+		{&httpx.ErrNotSent{Err: errors.New("this engine has used its part")}, 429, "not-sent"},
 		{errors.New("connection reset"), 502, "error"},
 	} {
 		rt, rec := newFakeRuntime(t), &recorder{err: tc.err}

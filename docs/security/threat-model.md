@@ -1576,8 +1576,8 @@ an executable comes from. Each control below moves to **TESTED** only with the t
   the function it is given, which `sulayi attack` builds from its one client, so scope, origin
   binding, the profile guard, budget, pacing, redirect policy and `requests.jsonl` apply to engine
   traffic as to a native check. What Sulayi refuses or does not send is answered by the gateway
-  (403 refused, 503 not sent, 502 or 504 otherwise, marked `X-Sulayi-Gateway`), never forwarded
-  another way. Inside a tunnel, the CONNECT target decides the destination: a Host header, or a
+  (403 refused, 429 not sent, 502 or 504 otherwise, marked `X-Sulayi-Gateway`), never forwarded
+  another way. Not sent is never a 5xx, which an engine reads as the target failing. Inside a tunnel, the CONNECT target decides the destination: a Host header, or a
   request line in absolute or opaque form, cannot name another host or port.
   **TESTED** by `TestAnEngineRequestIsSentOnlyThroughSulayisClientWithoutItsCredentials`,
   `TestWhatSulayiDoesNotSendIsAnsweredByTheGateway` and
@@ -1585,11 +1585,15 @@ an executable comes from. Each control below moves to **TESTED** only with the t
   tests. A live run of Nuclei through the gateway logged each of its requests in `requests.jsonl`;
   the log does not yet say which engine sent a request.
 - **Engines cannot starve the native checks or escape the operator's rules.** External engines
-  together send at most half of `maxRequests`; one whose requests stopped being sent is partial
-  and claims nothing. Each request is logged with the engine that sent it. The state-changing
+  together send at most half of `maxRequests`, each allotted an equal part of what is left so
+  the first cannot spend what the others are owed; one whose requests stopped being sent is
+  partial and claims nothing, and one that streams its results is stopped once its part is
+  spent. Each request is logged with the engine that sent it. The state-changing
   operations an operator lists are registered with the guard before any engine runs, and no
   fixture grant exists yet while engines run, so an engine cannot spend one. **TESTED** by
-  `cli.TestEnginesUseHalfTheBudgetAndTheirRequestsAreAttributed` and
+  `cli.TestEnginesUseHalfTheBudgetAndTheirRequestsAreAttributed`,
+  `cli.TestEachEngineGetsItsPartOfTheShare`, `scanner.TestRunAllCountsTheGatewayEnginesStillToCome`,
+  `scanner.TestAStreamingEngineIsStoppedOnceItsPartIsSpent` and
   `scanner.TestAnEngineWhoseRequestsRanOutIsPartial`.
 - **ZAP's passive mode does not attack.** Its plan has no active-scan job, its spider neither
   submits nor posts forms, and a target URL cannot add a job to the plan. **TESTED** by

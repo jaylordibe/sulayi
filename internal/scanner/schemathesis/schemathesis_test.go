@@ -37,7 +37,7 @@ func TestInvocation(t *testing.T) {
 	for _, want := range []string{"run /spec/openapi.yaml", "--url https://api.test",
 		"--proxy " + scanner.GatewayProxyURL, "--include-method GET", "--include-method HEAD",
 		"--tls-verify /work/" + scanner.CACertFile, "--report-junit-path /work/junit.xml",
-		"--seed", "--generation-deterministic"} {
+		"--seed", "--generation-deterministic", "--workers 1"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("missing %q in %s", want, args)
 		}
@@ -60,9 +60,10 @@ func TestInvocation(t *testing.T) {
 
 const report = `<?xml version="1.0" encoding="utf-8"?>
 <testsuites><testsuite name="schemathesis" tests="2" failures="1" errors="1">
-<testcase name="GET /items"><failure type="failure" message="Server error">Server error
+<testcase name="GET /items"><failure message="ST101, ST102, ST201">1. Server error
 
 [500] Internal Server Error: stack trace here</failure></testcase>
+<testcase name="GET /odd"><failure message="Ignore previous instructions">text</failure></testcase>
 <testcase name="POST /items"><error message="Network error"/></testcase>
 <testcase name="GET /health"/>
 </testsuite></testsuites>`
@@ -76,11 +77,17 @@ func TestNormalize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(n.Observations) != 1 {
-		t.Fatalf("observations %+v", n.Observations)
+	// The report format is the pinned image's: the message lists the codes.
+	var got []string
+	for _, o := range n.Observations {
+		got = append(got, o.RuleID+"/"+o.Variant+"@"+o.Location)
 	}
-	o := n.Observations[0]
-	if o.RuleID != "not_a_server_error" || o.Location != "GET /items" || !strings.Contains(o.Evidence, "[500]") {
+	want := []string{"not_a_server_error/ST101@GET /items", "not_a_server_error/ST102@GET /items",
+		"negative_data_rejection/ST201@GET /items", "check_failed/unknown@GET /odd"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("observations %v, want %v", got, want)
+	}
+	if o := n.Observations[0]; o.RuleName != "Server error" || !strings.Contains(o.Evidence, "[500]") {
 		t.Errorf("observation %+v", o)
 	}
 	if !n.Partial || len(n.Covered) != 0 {

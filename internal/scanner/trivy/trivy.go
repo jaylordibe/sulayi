@@ -169,7 +169,7 @@ type report struct {
 // Normalize turns Trivy's JSON document into observations.
 func (Engine) Normalize(stdout []byte, _ scanner.Workspace, p scanner.Provenance, _ scanner.Settings) (scanner.Normalized, error) {
 	if len(stdout) == 0 {
-		return scanner.Normalized{}, errors.New("Trivy produced no results document")
+		return scanner.Normalized{}, errors.New("no results document was produced")
 	}
 	var doc report
 	if err := json.Unmarshal(stdout, &doc); err != nil {

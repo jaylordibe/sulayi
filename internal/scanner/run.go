@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jaylordibe/sulayi/internal/container"
 	"github.com/jaylordibe/sulayi/internal/engines"
@@ -41,9 +44,11 @@ type Options struct {
 	// Gateway returns the run's gateway, starting it on first use, or why
 	// there is none. It is called only for a target-facing engine that passed
 	// every other check and is installed, with the engine's id, so that what
-	// the engine sends is attributed to it in the request log. Nil means there
-	// is none.
-	Gateway func(ctx context.Context, engine string) (Gateway, error)
+	// the engine sends is attributed to it in the request log, and with the
+	// number of target-facing engines that may still run after it, so that
+	// one engine cannot spend what the engines after it are owed. Nil means
+	// there is none.
+	Gateway func(ctx context.Context, engine string, after int) (Gateway, error)
 	// NoGateway, when set, says why no gateway can exist in this run at all,
 	// such as a build without a gateway image. It is checked before anything
 	// is started.
@@ -54,6 +59,10 @@ type Options struct {
 	RunID string
 	// Now supplies the clock, injected so runs are reproducible.
 	Now func() time.Time
+
+	// gatewayEnginesAfter is set by RunAll for each engine: how many
+	// target-facing engines may still run after it.
+	gatewayEnginesAfter int
 }
 
 // Gateway is a running gateway a target-facing engine joins.
@@ -127,17 +136,8 @@ func Run(ctx context.Context, e Engine, t Target, s Settings, opts Options) Outc
 
 	// Inputs, then the engine's own prerequisites: an engine with nothing to
 	// read is not applicable, which is not a failure.
-	for _, in := range entry.Inputs {
-		switch {
-		case in == "source" && t.SourceRoot == "":
-			return notSelected(StatusSkipped, model.CauseEnvironmentMismatch,
-				"%s needs an application checkout (engines.sourceRoot) and none is configured", meta.Title)
-		case in == "spec" && t.SpecPath == "":
-			return notSelected(StatusSkipped, model.CauseEnvironmentMismatch,
-				"%s needs an OpenAPI document on disk and the run has none", meta.Title)
-		case in == "target" && t.BaseURL == "":
-			return notSelected(StatusSkipped, model.CauseEnvironmentMismatch, "%s needs a target", meta.Title)
-		}
+	if need := missingInput(entry, t); need != "" {
+		return notSelected(StatusSkipped, model.CauseEnvironmentMismatch, "%s needs %s", meta.Title, need)
 	}
 	if why := e.Prerequisite(t, s); why != "" {
 		return notSelected(StatusSkipped, model.CauseEnvironmentMismatch, "%s", why)
@@ -195,7 +195,7 @@ func Run(ctx context.Context, e Engine, t Target, s Settings, opts Options) Outc
 	var gw Gateway
 	if entry.Network == engines.NetworkGateway {
 		var gwErr error
-		gw, gwErr = opts.Gateway(ctx, meta.ID)
+		gw, gwErr = opts.Gateway(ctx, meta.ID, opts.gatewayEnginesAfter)
 		if gwErr == nil && gw.Name == "" {
 			gwErr = errors.New("the gateway has no name")
 		}
@@ -255,11 +255,20 @@ func Run(ctx context.Context, e Engine, t Target, s Settings, opts Options) Outc
 	}
 	out.Provenance = prov
 
-	res, runErr := runtime.Run(ctx, spec)
-	out.Stderr = proc.Sanitize(res.Stderr, MaxStringBytes)
+	runCtx, stopSpent, spent := stopWhenSpent(ctx, meta, gw)
+	res, runErr := runtime.Run(runCtx, spec)
+	stopSpent()
+	if spent() && ctx.Err() == nil {
+		// Stopped by us, because nothing more it asked for would be sent:
+		// what it streamed until then is read, and it is partial because
+		// the share was spent, which is recorded below.
+		res.Cancelled, runErr = false, nil
+	}
+	out.Stderr = proc.Sanitize(res.Stderr, 0)
 	if out.Stderr != "" && opts.Redactor != nil {
 		out.Stderr = opts.Redactor.String(out.Stderr)
 	}
+	out.Stderr = lastBytes(out.Stderr, MaxStringBytes)
 
 	switch {
 	case res.TimedOut:
@@ -471,4 +480,79 @@ func redactArgs(args []string, red *redact.Redactor) []string {
 		out = append(out, c)
 	}
 	return out
+}
+
+// lastBytes keeps the end of s, at most limit bytes. An engine says why it
+// failed last, after its start-up output: a JVM's logging set-up alone can
+// fill the head.
+func lastBytes(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	start := len(s) - limit
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return "…" + s[start:]
+}
+
+// missingInput names the first input an engine needs and the run lacks.
+func missingInput(entry engines.Engine, t Target) string {
+	for _, in := range entry.Inputs {
+		switch {
+		case in == "source" && t.SourceRoot == "":
+			return "an application checkout (engines.sourceRoot) and none is configured"
+		case in == "spec" && t.SpecPath == "":
+			return "an OpenAPI document on disk and the run has none"
+		case in == "target" && t.BaseURL == "":
+			return "a target"
+		}
+	}
+	return ""
+}
+
+// spentGrace is how long an engine that streams its results may go on after
+// its part of the budget is spent, to write out what it already found.
+var spentGrace = 15 * time.Second
+
+// stopWhenSpent returns the context an engine runs in. For an engine that
+// streams its results through the gateway, it is cancelled spentGrace after
+// the engine's part of the budget is spent; spent reports whether that
+// happened. stop releases the watcher.
+func stopWhenSpent(ctx context.Context, meta Meta, gw Gateway) (
+	runCtx context.Context, stop func(), spent func() bool) {
+	if !meta.StreamsResults || gw.Exhausted == nil {
+		return ctx, func() {}, func() bool { return false }
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	var stopped atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-runCtx.Done():
+				return
+			case <-tick.C:
+			}
+			if !gw.Exhausted() {
+				continue
+			}
+			select {
+			case <-done:
+				return
+			case <-runCtx.Done():
+				return
+			case <-time.After(spentGrace):
+			}
+			stopped.Store(true)
+			cancel()
+			return
+		}
+	}()
+	var once sync.Once
+	return runCtx, func() { once.Do(func() { close(done); cancel() }) }, stopped.Load
 }

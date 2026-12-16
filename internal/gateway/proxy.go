@@ -236,8 +236,12 @@ func (p *proxy) relay(w http.ResponseWriter, r *http.Request, target string) {
 }
 
 // classify maps a client error to what a proxy answers: 403 for a request
-// Sulayi refused, 503 for one it did not send, 504 for one that timed out and
-// 502 for anything the target did.
+// Sulayi refused, 429 for one it did not send because a budget was spent, 504
+// for one that timed out and 502 for anything the target did.
+//
+// What Sulayi did not send is answered with a 4xx, never a 5xx: an engine reads
+// a 5xx as the target failing, and Schemathesis reported a server error on
+// every crAPI operation it asked about after its share was spent.
 func classify(ctx context.Context, err error) (int, string) {
 	var (
 		refused *httpx.ErrRefused
@@ -249,7 +253,7 @@ func classify(ctx context.Context, err error) (int, string) {
 	case errors.As(err, &refused), errors.As(err, &scope):
 		return http.StatusForbidden, "refused"
 	case errors.As(err, &spent), errors.As(err, &notSent):
-		return http.StatusServiceUnavailable, "not-sent"
+		return http.StatusTooManyRequests, "not-sent"
 	case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout, "timeout"
 	}
