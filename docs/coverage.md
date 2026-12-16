@@ -34,4 +34,5 @@ what was not looked at. "—" in Checks means Sulayi does not assess the class n
 | CWE-362 race conditions | API6:2023 Unrestricted Access to Sensitive Business Flows | WSTG-BUSL-04 | — | not assessed |
 | CWE-693 missing security response headers | API8:2023 Security Misconfiguration | WSTG-CONF-07, WSTG-CONF-12, WSTG-CLNT-09 | — | not assessed |
 | CWE-614 session cookie without Secure or HttpOnly | API8:2023 Security Misconfiguration | WSTG-SESS-02 | — | not assessed |
+| CWE-327 weak transport security (deprecated TLS, a certificate that does not verify or is expiring) | API8:2023 Security Misconfiguration | WSTG-CRYP-01 | `tls-configuration` | assessed only for the target's own origin, for TLS 1.0 and 1.1 with the cipher suites Go offers, and for the leaf certificate; weak cipher suites within TLS 1.2 are not enumerated |
 | CWE-1395 known vulnerable component or misconfiguration (CVE/technology templates) | A06:2021 Vulnerable and Outdated Components | WSTG-INFO-08 | — | not assessed |

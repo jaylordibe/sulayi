@@ -109,9 +109,13 @@ ships it is prepared, not when it is committed.
    `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed` and `Security` entries as
    [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) defines them, and its compare
    link at the bottom: `[X.Y.Z]: https://github.com/jaylordibe/sulayi/compare/vPREVIOUS...vX.Y.Z`.
-3. Write the release notes for users in `docs/releases/vX.Y.Z.md`.
-4. Point the README's Status section at the new release.
-5. Commit, tag and push:
+3. Pin the gateway image. Run the `gateway image` workflow on the commit being released,
+   and put the reference its summary prints into `internal/gateway/image.go`. Without it, a
+   `go install` of the release has no gateway, and Nuclei, ZAP and Schemathesis are
+   unavailable to everyone who installs it.
+4. Write the release notes for users in `docs/releases/vX.Y.Z.md`.
+5. Point the README's Status section at the new release.
+6. Commit, tag and push:
 
    ```bash
    git commit -m "docs: prepare vX.Y.Z"
@@ -119,7 +123,7 @@ ships it is prepared, not when it is committed.
    git push && git push origin vX.Y.Z
    ```
 
-6. Create the GitHub Release from the notes. Their links are relative to `docs/releases/`,
+7. Create the GitHub Release from the notes. Their links are relative to `docs/releases/`,
    which does not resolve on a release page, so make them absolute first:
 
    ```bash

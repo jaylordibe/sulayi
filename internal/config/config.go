@@ -54,7 +54,13 @@ const MaxConfigBytes = 1 << 20 // 1 MiB
 // It is required from day one. Adding a version field later, after strict
 // decoding has already rejected unknown fields, would make every existing
 // configuration invalid.
-const CurrentAPIVersion = "sulayi/v1alpha1"
+const CurrentAPIVersion = "sulayi/v1alpha2"
+
+// previousAPIVersion is the version before engines ran in containers
+// (ADR-0030). It is refused with a migration message rather than read, because
+// the same file means something different: an engine whose `enabled` was left
+// out was off, and now runs when it is installed.
+const previousAPIVersion = "sulayi/v1alpha1"
 
 // httpMethodPattern accepts an HTTP method token as an operator would write one.
 var httpMethodPattern = regexp.MustCompile(`^[A-Za-z]+$`)
@@ -106,6 +112,10 @@ type Policy struct {
 	// deliberately high rather than off: an unverified high-severity finding is
 	// worth a human looking at it.
 	FailOnSuspected string `yaml:"failOnSuspected"`
+	// Baseline is the report.json of an earlier, accepted run. A finding with
+	// the same id as one in it is reported, marked as in the baseline, and
+	// does not fail the run. Empty compares with nothing.
+	Baseline string `yaml:"baseline"`
 }
 
 // Target names the application under assessment.
@@ -394,29 +404,40 @@ type AdapterUse struct {
 //
 // Each engine is a named, known integration rather than a command an operator
 // composes. There is deliberately no `command`, `args` or `env` here: those
-// would make Sulayi a general process runner, and the argument-vector
-// construction, minimal environment and profile gating that make an engine safe
-// to run would all become optional.
+// would make Sulayi a general process runner, and the container isolation,
+// argument-vector construction and profile gating that make an engine safe to
+// run would all become optional (ADR-0030).
 type Engines struct {
+	// Runtime chooses the container runtime: docker or podman. Empty uses
+	// whichever is found, Docker first.
+	Runtime string `yaml:"runtime"`
 	// SourceRoot is an application checkout, for engines that read code.
 	SourceRoot string `yaml:"sourceRoot"`
 	Nuclei     Engine `yaml:"nuclei"`
 	ZAP        Engine `yaml:"zap"`
 	SAST       Engine `yaml:"sast"`
+	Trivy      Engine `yaml:"trivy"`
+	Gitleaks   Engine `yaml:"gitleaks"`
+	// Schemathesis needs discovery.openAPIFile: it reads the document from disk.
+	Schemathesis Engine `yaml:"schemathesis"`
 }
 
 // Engine is one external engine's settings.
 type Engine struct {
-	// Enabled turns the engine on. Engines are off by default: none runs
-	// because it happens to be installed.
-	Enabled bool `yaml:"enabled"`
-	// Executable is an explicit path. Empty means look the engine's own binary
-	// name up on PATH.
-	Executable string `yaml:"executable"`
-	// Templates or Rules is the corpus the engine runs. It must be a local
-	// path: Sulayi ships none and fetches none, because a corpus that
-	// changes between runs makes results incomparable and an unrecorded corpus
-	// is an unrecorded dependency.
+	// Enabled is unset by default: the engine runs when it is installed and
+	// the assessment plan finds it applicable. false never runs it; true
+	// requires it, so its absence is reported as blocked.
+	Enabled *bool `yaml:"enabled"`
+	// LegacyExecutable and LegacyPassEnv are the host-binary settings that
+	// ADR-0030 removed. They are parsed only so a configuration still using
+	// them is refused with a migration message.
+	LegacyExecutable *string  `yaml:"executable"`
+	LegacyPassEnv    []string `yaml:"passEnv"`
+	// Engine chooses the analyser for sast: opengrep (default) or semgrep.
+	Engine string `yaml:"engine"`
+	// Templates or Rules is a corpus the operator supplies. Nuclei defaults
+	// to the registry's pinned templates; sast has no default, because Sulayi
+	// ships no rules.
 	Templates string `yaml:"templates"`
 	Rules     string `yaml:"rules"`
 	// Mode narrows what an engine may do, for engines that have modes. ZAP's
@@ -428,10 +449,6 @@ type Engine struct {
 	RateLimit int `yaml:"rateLimit"`
 	// TimeoutSeconds bounds the run.
 	TimeoutSeconds int `yaml:"timeoutSeconds"`
-	// PassEnv names environment variables to forward. The engine's environment
-	// is otherwise built from nothing, and this tool's identity credentials can
-	// never be forwarded whatever is named here.
-	PassEnv []string `yaml:"passEnv"`
 	// AllowUnsignedTemplates lets Nuclei execute templates that carry no
 	// signature.
 	//
@@ -669,6 +686,12 @@ func (c *Config) Validate() error {
 		problems = append(problems, fmt.Sprintf(
 			"apiVersion %q is from before the project was renamed to Sulayi; set apiVersion: %s",
 			c.APIVersion, CurrentAPIVersion))
+	} else if c.APIVersion == previousAPIVersion {
+		problems = append(problems, fmt.Sprintf(
+			"apiVersion %q is from before engines ran in containers. Set apiVersion: %s, and note what "+
+				"changed: an engine whose enabled is left out now runs when it is installed and applicable "+
+				"(set enabled: false to keep it off), engines are installed with `sulayi engines install`, "+
+				"and executable and passEnv are gone", c.APIVersion, CurrentAPIVersion))
 	} else if c.APIVersion != CurrentAPIVersion {
 		problems = append(problems, fmt.Sprintf(
 			"apiVersion %q is not supported by this build (expected %q)", c.APIVersion, CurrentAPIVersion))
@@ -942,17 +965,35 @@ func (c Config) validateAdapters() []string {
 	return problems
 }
 
+// engineNames is the order engines are validated and reported in.
+var engineNames = []string{"nuclei", "zap", "sast", "trivy", "gitleaks", "schemathesis"}
+
+// EngineConfigs returns each engine's settings by configuration key.
+func (c Config) EngineConfigs() map[string]Engine {
+	return map[string]Engine{
+		"nuclei": c.Engines.Nuclei, "zap": c.Engines.ZAP, "sast": c.Engines.SAST,
+		"trivy": c.Engines.Trivy, "gitleaks": c.Engines.Gitleaks, "schemathesis": c.Engines.Schemathesis,
+	}
+}
+
 // validateEngines checks the external engine configuration.
 func (c Config) validateEngines() []string {
 	var problems []string
-	named := map[string]Engine{
-		"nuclei": c.Engines.Nuclei, "zap": c.Engines.ZAP, "sast": c.Engines.SAST,
+	if r := c.Engines.Runtime; r != "" && r != "docker" && r != "podman" {
+		problems = append(problems, `engines.runtime must be "docker" or "podman"`)
 	}
-	for _, name := range []string{"nuclei", "sast", "zap"} {
+	named := c.EngineConfigs()
+	for _, name := range engineNames {
 		e := named[name]
 		path := "engines." + name
-		if !e.Enabled {
-			continue
+		if e.LegacyExecutable != nil {
+			problems = append(problems, path+".executable is no longer supported: engines run as "+
+				"digest-pinned containers that Sulayi installs (ADR-0030). Remove it and run "+
+				"`sulayi engines install "+engineID(name, e)+"`")
+		}
+		if e.LegacyPassEnv != nil {
+			problems = append(problems, path+".passEnv is no longer supported: an engine's container "+
+				"receives no variable from your environment. Remove it")
 		}
 		if e.TimeoutSeconds < 0 || e.TimeoutSeconds > 7200 {
 			problems = append(problems, path+".timeoutSeconds must be between 0 and 7200")
@@ -960,33 +1001,43 @@ func (c Config) validateEngines() []string {
 		if e.RateLimit < 0 || e.RateLimit > 1000 {
 			problems = append(problems, path+".rateLimit must be between 0 and 1000")
 		}
-		for i, v := range e.PassEnv {
-			if !envPattern.MatchString(v) {
-				problems = append(problems, fmt.Sprintf("%s.passEnv[%d] %q is not a valid "+
-					"environment variable name", path, i, v))
-			}
-		}
 		for i, v := range e.Severity {
 			if !engineSeverityPattern.MatchString(v) {
 				problems = append(problems, fmt.Sprintf("%s.severity[%d] %q is not a plain "+
 					"severity name", path, i, v))
 			}
 		}
+		// Only the integrations that pass a filter to their engine accept one;
+		// a setting nothing honours would read as a control that is not there.
+		if len(e.Severity) > 0 && name != "nuclei" && name != "trivy" {
+			problems = append(problems, path+".severity is not supported: this engine's results are "+
+				"not filtered by severity")
+		}
+		if e.Engine != "" && name != "sast" {
+			problems = append(problems, path+".engine applies only to sast")
+		}
+		required := e.Enabled != nil && *e.Enabled
 		switch name {
-		case "nuclei":
-			if e.Templates == "" {
-				problems = append(problems, path+".templates is required when nuclei is enabled; "+
-					"Sulayi will not let it fetch templates for itself, because a scan "+
-					"against a corpus that changed overnight is not reproducible")
-			}
 		case "sast":
-			if e.Rules == "" {
+			if e.Engine != "" && e.Engine != "opengrep" && e.Engine != "semgrep" {
+				problems = append(problems, path+`.engine must be "opengrep" or "semgrep"`)
+			}
+			if required && e.Rules == "" {
 				problems = append(problems, path+".rules is required when sast is enabled; Sulayi "+
 					"ships no rules and will not pull them from a registry")
 			}
-			if c.Engines.SourceRoot == "" {
+			if required && c.Engines.SourceRoot == "" {
 				problems = append(problems, "engines.sourceRoot is required when sast is enabled; "+
 					"a static analyser needs an application checkout to read")
+			}
+		case "trivy", "gitleaks":
+			if required && c.Engines.SourceRoot == "" {
+				problems = append(problems, "engines.sourceRoot is required when "+name+" is enabled")
+			}
+		case "schemathesis":
+			if required && c.Discovery.OpenAPIFile == "" {
+				problems = append(problems, "discovery.openAPIFile is required when schemathesis is "+
+					"enabled; it tests the operations a document on disk declares")
 			}
 		case "zap":
 			if e.Mode != "" && e.Mode != "passive" && e.Mode != "active" {
@@ -1001,13 +1052,22 @@ func (c Config) validateEngines() []string {
 	return problems
 }
 
+// engineID is the registry id a configuration key runs.
+func engineID(name string, e Engine) string {
+	if name == "sast" {
+		if e.Engine == "semgrep" {
+			return "semgrep"
+		}
+		return "opengrep"
+	}
+	return name
+}
+
 // EngineSettings maps a configured engine onto the scanner package's settings.
 func (e Engine) EngineSettings() scanner.Settings {
 	s := scanner.Settings{
 		Enabled:        e.Enabled,
-		Executable:     e.Executable,
 		TimeoutSeconds: e.TimeoutSeconds,
-		PassEnv:        e.PassEnv,
 		Severity:       e.Severity,
 		Extra:          map[string]string{},
 	}

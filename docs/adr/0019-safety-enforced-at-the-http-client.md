@@ -1,6 +1,7 @@
 # ADR-0019: Safety is enforced at the HTTP client, and tools that bypass it do not run
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by [ADR-0030](0030-engines-in-containers-behind-sulayis-client.md)
+  (Nuclei and ZAP blocked in every profile)
 - **Date:** 2026-11-19
 - **Relates to:** [ADR-0008](0008-scope-is-the-authorization-boundary.md),
   [ADR-0013](0013-cross-owner-verification-semantics.md),

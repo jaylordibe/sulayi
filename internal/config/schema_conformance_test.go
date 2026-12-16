@@ -59,7 +59,7 @@ func validateAgainstSchema(t *testing.T, schema *jsonschema.Schema, doc string) 
 // validDocuments must be accepted by both the parser and the schema.
 var validDocuments = map[string]string{
 	"records Sulayi creates, with ownership and role rules": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 identities:
@@ -90,7 +90,7 @@ access:
       allow: [admin]
 `,
 	"spec-less surface with an access policy and a crawl": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 discovery:
@@ -103,7 +103,7 @@ access:
   public: ["/api/health", "/api/auth/**"]
 `,
 	"login identities with a bearer token and a cookie session": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 identities:
@@ -137,7 +137,7 @@ identities:
         csrf: {cookie: XSRF-TOKEN, header: X-XSRF-TOKEN}
 `,
 	"surface discovery, every field set": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 discovery:
@@ -155,7 +155,7 @@ discovery:
     assessAdapterDiscovered: false
 `,
 	"surface discovery turned off entirely": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 discovery:
@@ -164,7 +164,7 @@ discovery:
     enabled: false
 `,
 	"resource fixture": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 identities:
@@ -185,7 +185,7 @@ resources:
       orderId: "abc123"
 `,
 	"shared resource with mutation and narrowing": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 identities:
@@ -209,13 +209,13 @@ resources:
         status: "sulayi-marker"
 `,
 	"no resources": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 resources: []
 `,
 	"bearer identity": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 identities:
@@ -231,7 +231,7 @@ identities:
       expectStatus: [200]
 `,
 	"api key identity from a file": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 identities:
@@ -244,18 +244,18 @@ identities:
         file: /run/secrets/service-key
 `,
 	"no identities": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 identities: []
 `,
 	"minimal": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 `,
 	"full": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: https://staging.example.com
   name: staging
@@ -290,7 +290,7 @@ output:
   dir: .sulayi
 `,
 	"aggressive against a disposable target": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
   disposable: true
@@ -303,7 +303,7 @@ assessment:
 // is expressible in the schema.
 var structurallyInvalidDocuments = map[string]string{
 	"record body value that is null": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 records:
@@ -313,7 +313,7 @@ records:
     delete: /notes/{id}
 `,
 	"record id parameter that is not a whole segment": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 records:
@@ -323,7 +323,7 @@ records:
     delete: /notes/x{id}
 `,
 	"record body field with two sources": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 records:
@@ -333,7 +333,7 @@ records:
     delete: /notes/{id}
 `,
 	"record delete path without its id": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 records:
@@ -343,7 +343,7 @@ records:
     delete: /notes
 `,
 	"role rule that allows no role": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 access:
@@ -352,14 +352,14 @@ access:
       allow: []
 `,
 	"access pattern without a leading slash": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 access:
   protected: ["api/**"]
 `,
 	"crawl depth out of range": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 discovery:
@@ -367,7 +367,7 @@ discovery:
     maxDepth: 50
 `,
 	"login with a credential as well": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -381,7 +381,7 @@ identities:
         session: {bearer: /token}
 `,
 	"login sent with GET": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -395,7 +395,7 @@ identities:
         session: {bearer: /token}
 `,
 	"login to another origin": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -408,7 +408,7 @@ identities:
         session: {bearer: /token}
 `,
 	"login field with a literal value": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -421,7 +421,7 @@ identities:
         session: {bearer: /token}
 `,
 	"login with both session kinds": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -434,7 +434,7 @@ identities:
         session: {bearer: /token, cookies: true}
 `,
 	"bearer without a credential": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -443,34 +443,34 @@ identities:
       type: bearer
 `,
 	"unknown top-level field": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 nonsense: true
 `,
 	"unknown nested field": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 assessment:
   profil: discovery
 `,
 	"invalid profile": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 assessment:
   profile: intrusive
 `,
 	"concurrency out of range": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 assessment:
   concurrency: 999
 `,
 	"port out of range": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 scope:
@@ -479,14 +479,14 @@ scope:
       ports: [70000]
 `,
 	"error pointer without leading slash": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 outcome:
   errorCodePointer: errorCode
 `,
 	"target with embedded credentials": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://user:pass@x.test
 `,
@@ -496,7 +496,7 @@ target:
   baseURL: http://x.test
 `,
 	"identity id is reserved": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -506,7 +506,7 @@ identities:
       credential: {env: A_TOKEN}
 `,
 	"identity id is not a slug": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -516,7 +516,7 @@ identities:
       credential: {env: A_TOKEN}
 `,
 	"unsupported authentication type": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -526,7 +526,7 @@ identities:
       credential: {env: A_TOKEN}
 `,
 	"credential header name is not a token": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -537,7 +537,7 @@ identities:
       credential: {env: A_TOKEN}
 `,
 	"credential has neither env nor file": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -547,7 +547,7 @@ identities:
       credential: {}
 `,
 	"credential has both env and file": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -557,7 +557,7 @@ identities:
       credential: {env: A_TOKEN, file: /tmp/t}
 `,
 	"a literal credential value is not a field": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -568,7 +568,7 @@ identities:
       credential: {env: A_TOKEN}
 `,
 	"canary path is not absolute": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -580,7 +580,7 @@ identities:
       path: api/me
 `,
 	"resource has no crossOwnerAccess": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -598,7 +598,7 @@ resources:
     values: {orderId: "1"}
 `,
 	"resource expectation is not a known value": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -617,7 +617,7 @@ resources:
     values: {orderId: "1"}
 `,
 	"resource value contains a path separator": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -636,7 +636,7 @@ resources:
     values: {orderId: "../../admin"}
 `,
 	"resource value contains a query delimiter": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -655,7 +655,7 @@ resources:
     values: {orderId: "a?b=1"}
 `,
 	"resource has no values": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -674,7 +674,7 @@ resources:
     values: {}
 `,
 	"resource id is not a slug": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -693,7 +693,7 @@ resources:
     values: {orderId: "1"}
 `,
 	"mutation without values": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -713,7 +713,7 @@ resources:
     mutation: {}
 `,
 	"canary method is unsafe": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -752,7 +752,7 @@ func TestSchemaAcceptsEverythingTheParserAccepts(t *testing.T) {
 // be the sort of overstatement this project exists to avoid.
 var semanticallyInvalidDocuments = map[string]string{
 	"an identity without a role under ownership rules": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -764,7 +764,7 @@ access:
       reachableBy: [admin]
 `,
 	"resource owner is not a configured identity": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -783,7 +783,7 @@ resources:
     values: {orderId: "1"}
 `,
 	"non-owner is not a configured identity": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -803,7 +803,7 @@ resources:
     nonOwners: [ghost]
 `,
 	"owner listed as its own non-owner": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:
@@ -823,7 +823,7 @@ resources:
     nonOwners: [user-a]
 `,
 	"duplicate resource ids": `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://x.test
 identities:

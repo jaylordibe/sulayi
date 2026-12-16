@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ func parse(t *testing.T, yaml string) (Config, error) {
 }
 
 const minimal = `
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://localhost:3000
 `
@@ -62,7 +63,7 @@ func TestAggressiveProfileRequiresDisposableTarget(t *testing.T) {
 		t.Errorf("error does not explain what is required: %v", err)
 	}
 
-	cfg, err := parse(t, "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: http://localhost:3000\n"+
+	cfg, err := parse(t, "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: http://localhost:3000\n"+
 		"  disposable: true\nassessment:\n  profile: aggressive\n")
 	if err != nil {
 		t.Fatalf("aggressive profile against a disposable target rejected: %v", err)
@@ -113,10 +114,10 @@ func TestBudgetBoundsAreEnforced(t *testing.T) {
 
 func TestTargetValidation(t *testing.T) {
 	cases := map[string]string{
-		"missing":            "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: \"\"\n",
-		"unsupported scheme": "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: file:///etc/passwd\n",
-		"no host":            "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: http://\n",
-		"embedded creds":     "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: http://u:p@x.test\n",
+		"missing":            "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: \"\"\n",
+		"unsupported scheme": "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: file:///etc/passwd\n",
+		"no host":            "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: http://\n",
+		"embedded creds":     "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: http://u:p@x.test\n",
 	}
 	for name, doc := range cases {
 		if _, err := parse(t, doc); err == nil {
@@ -175,7 +176,7 @@ func TestErrorCodePointerMustBeAJSONPointer(t *testing.T) {
 
 // The target's own origin is always in scope; nothing else is.
 func TestScopePolicyAlwaysIncludesTheTarget(t *testing.T) {
-	cfg, err := parse(t, "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: http://localhost:3000\n"+
+	cfg, err := parse(t, "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: http://localhost:3000\n"+
 		"scope:\n  allowPrivateAddresses: true\n")
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
@@ -216,7 +217,7 @@ func TestMalformedYAMLProducesAReadableError(t *testing.T) {
 // Identity configuration is where a credential could most easily be committed
 // by accident, so every rejection here is a guard rail rather than a nicety.
 func TestIdentityConfigurationIsValidated(t *testing.T) {
-	const head = "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: http://localhost:3000\n"
+	const head = "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: http://localhost:3000\n"
 	tests := []struct {
 		name    string
 		yaml    string
@@ -372,7 +373,7 @@ func TestIdentityConfigurationIsValidated(t *testing.T) {
 // asserts the absence rather than trusting it, because "there is no way to write
 // a secret here" is the property the whole credential design rests on.
 func TestConfigurationCannotCarryACredentialValue(t *testing.T) {
-	cfg, err := parse(t, "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: http://localhost:3000\n"+
+	cfg, err := parse(t, "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: http://localhost:3000\n"+
 		`identities:
   - id: admin
     authentication:
@@ -400,7 +401,7 @@ func TestConfigurationCannotCarryACredentialValue(t *testing.T) {
 // Resource fixtures address somebody's real data, so every reference and every
 // value is checked before a request can be built from it.
 func TestResourceConfigurationIsValidated(t *testing.T) {
-	const head = "apiVersion: sulayi/v1alpha1\n" +
+	const head = "apiVersion: sulayi/v1alpha2\n" +
 		"target:\n  baseURL: http://localhost:3000\n" +
 		"identities:\n" +
 		"  - id: user-a\n    authentication:\n      type: bearer\n      credential: {env: A_TOKEN}\n" +
@@ -535,7 +536,7 @@ func TestResourceConfigurationIsValidated(t *testing.T) {
 // rather than being left blank, because "how do we know who owns this" is a
 // question the report has to answer.
 func TestConfiguredFixturesRecordTheirProvenance(t *testing.T) {
-	cfg, err := parse(t, "apiVersion: sulayi/v1alpha1\n"+
+	cfg, err := parse(t, "apiVersion: sulayi/v1alpha2\n"+
 		"target:\n  baseURL: http://localhost:3000\n"+
 		"identities:\n  - id: user-a\n    authentication:\n      type: bearer\n"+
 		"      credential: {env: A_TOKEN}\n"+
@@ -580,5 +581,71 @@ func TestReferenceConfigurationsAreValid(t *testing.T) {
 		if _, err := Load(f); err != nil {
 			t.Errorf("%s: %v", filepath.Base(f), err)
 		}
+	}
+}
+
+// The engines block that `sulayi init` and sulayi.example.yaml show, with its
+// comments removed, is a configuration this build accepts.
+func TestTheDocumentedEnginesBlockIsValid(t *testing.T) {
+	for _, file := range []string{filepath.Join("..", "..", "sulayi.example.yaml")} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block := string(raw)
+		block = block[strings.Index(block, "\nengines:\n")+1:]
+		block = block[:strings.Index(block, "\ndiscovery:")]
+		// A commented line whose first word is a key is configuration; any
+		// other commented line is prose.
+		lines := []string{"engines:"}
+		for _, l := range strings.Split(block, "\n") {
+			rest, ok := strings.CutPrefix(l, "  # ")
+			if f := strings.Fields(rest); ok && len(f) > 0 && strings.HasSuffix(f[0], ":") {
+				lines = append(lines, "  "+rest)
+			}
+		}
+		doc := "apiVersion: " + CurrentAPIVersion + "\ntarget:\n  baseURL: http://localhost:3000\n" +
+			strings.Join(lines, "\n") + "\n"
+		cfg, err := parse(t, doc)
+		if err != nil {
+			t.Fatalf("%s: the uncommented engines block is refused: %v\n%s", file, err, doc)
+		}
+		if cfg.Engines.SAST.Engine != "opengrep" || cfg.Engines.Gitleaks.Enabled == nil {
+			t.Errorf("%s: the block was not read as documented:\n%s", file, doc)
+		}
+	}
+}
+
+// A file written for the previous version means something different now, so it
+// is refused with what changed rather than read.
+func TestThePreviousConfigVersionIsRefusedWithWhatChanged(t *testing.T) {
+	_, err := parse(t, "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: http://localhost:3000\n")
+	if err == nil {
+		t.Fatal("a v1alpha1 configuration was accepted")
+	}
+	for _, want := range []string{"sulayi/v1alpha2", "enabled: false", "sulayi engines install"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q: %v", want, err)
+		}
+	}
+}
+
+// A setting no integration honours would read as a control that is not there.
+func TestEngineSettingsNothingHonoursAreRefused(t *testing.T) {
+	head := "apiVersion: " + CurrentAPIVersion + "\ntarget:\n  baseURL: http://localhost:3000\nengines:\n"
+	for name, body := range map[string]string{
+		"severity on gitleaks":            "  gitleaks:\n    severity: [high]\n",
+		"engine on trivy":                 "  trivy:\n    engine: semgrep\n",
+		"unknown sast engine":             "  sast:\n    engine: bandit\n",
+		"unknown runtime":                 "  runtime: lxc\n",
+		"severity on schemathesis":        "  schemathesis:\n    severity: [high]\n",
+		"schemathesis without a document": "  schemathesis:\n    enabled: true\n",
+	} {
+		if _, err := parse(t, head+body); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if _, err := parse(t, head+"  trivy:\n    severity: [high, critical]\n  nuclei:\n    severity: [high]\n"); err != nil {
+		t.Errorf("a severity filter an engine honours was refused: %v", err)
 	}
 }

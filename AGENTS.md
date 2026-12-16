@@ -48,12 +48,18 @@ the fix.
   `openapi.MaxDocumentBytes`), read-only in every profile and never evidence. The browser and
   a specification fetched by URL use `Relay`; anything that must parse a whole document
   does too.
+- **An external engine runs only as a digest-pinned container with no network**
+  ([ADR-0030](docs/adr/0030-engines-in-containers-behind-sulayis-client.md)), started through
+  `internal/container`; one that tests a running application reaches it only through the
+  gateway (`internal/gateway`), whose requests go through `Client.Do` like any other. Its
+  results are `observed` with severity `unassessed`, never promoted.
 - **A state-changing request is never sent by discovery**, in any profile: the browser
   records it as an operation and sends nothing
   ([ADR-0026](docs/adr/0026-headless-browser-with-no-network-of-its-own.md)).
 - **Every output and contract is versioned.** A change to its shape changes its version
   string: the report (`internal/report/json.go`), the run and its evidence
-  (`internal/store/store.go`), the configuration and the adapter contract (`schemas/`).
+  (`internal/store/store.go`), the configuration and the adapter contract (`schemas/`), and
+  the engine registry (`internal/engines/registry.json`).
 
 ## Deep references
 

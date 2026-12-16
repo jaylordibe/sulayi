@@ -29,7 +29,7 @@ import (
 // Consumers must treat an unrecognised blocked cause, outcome or finding state
 // as blocked rather than as success. Within a major version, fields are added
 // but never removed or repurposed.
-const SchemaVersion = "sulayi.report/v1alpha4"
+const SchemaVersion = "sulayi.report/v1alpha5"
 
 // Document is the JSON report.
 type Document struct {
@@ -70,6 +70,19 @@ type Document struct {
 	Records            []Record `json:"records"`
 	OutOfScopeHosts    []string `json:"outOfScopeHosts"`
 	ClassesNotAssessed []string `json:"classesNotAssessed"`
+	// Classes is the capability matrix: each weakness class, what in Sulayi
+	// and among the registered engines can assess it, and what did.
+	Classes []ClassAccount `json:"classes"`
+}
+
+// ClassAccount is one weakness class in the capability matrix.
+type ClassAccount struct {
+	Class string `json:"class"`
+	// Status is assessed, partial or not-assessed in this run.
+	Status     string   `json:"status"`
+	Checks     []string `json:"checks,omitempty"`
+	Engines    []string `json:"engines,omitempty"`
+	AssessedBy []string `json:"assessedBy,omitempty"`
 }
 
 // Record is one record Sulayi created, or tried to create, through the
@@ -103,6 +116,8 @@ type Run struct {
 	Environment            Environment `json:"environment"`
 	// StoppedEarly says why the assessment ended before finishing its plan.
 	StoppedEarly string `json:"stoppedEarly,omitempty"`
+	// BaselineRunID is the run whose findings this one was compared with.
+	BaselineRunID string `json:"baselineRunId,omitempty"`
 	// Requests is what the assessment sent to the target, against its limit.
 	Requests        int `json:"requests"`
 	RequestLimit    int `json:"requestLimit"`
@@ -244,13 +259,13 @@ type EngineRun struct {
 	Engine  string `json:"engine"`
 	Status  string `json:"status"`
 	Version string `json:"version,omitempty"`
-	// ExecutablePath says which program ran, rather than which name was on
-	// PATH.
-	ExecutablePath string `json:"executablePath,omitempty"`
-	// ProvenanceVerified is false for anything a user installed. Sulayi
-	// cannot establish that a binary is a genuine upstream build and
-	// does not imply a chain of custody it has not checked.
-	ProvenanceVerified bool `json:"provenanceVerified"`
+	// Image is the digest-pinned image the engine ran from.
+	Image string `json:"image,omitempty"`
+	// Pinned is true when the image ran by a digest the engine registry
+	// approved and every mounted artefact matched its approved checksum. It
+	// says what ran is what was approved, not that the upstream build is
+	// benign.
+	Pinned bool `json:"pinned"`
 	// RuleSource identifies the templates or rules that ran, which is what
 	// makes a result reproducible.
 	RuleSource string `json:"ruleSource,omitempty"`
@@ -379,13 +394,20 @@ type Finding struct {
 	OwnerID     string   `json:"ownerIdentityId,omitempty"`
 	// External carries the engine's own account of an imported observation.
 	// Its severity and confidence are the engine's scales, not Sulayi's.
-	External     *ExternalSource `json:"externalSource,omitempty"`
-	Expected     string          `json:"expected"`
-	Actual       string          `json:"actual"`
-	EvidenceRefs []string        `json:"evidenceRefs,omitempty"`
-	Verification Verification    `json:"verification"`
-	Remediation  string          `json:"remediation,omitempty"`
-	Reproduction []string        `json:"reproduction,omitempty"`
+	External *ExternalSource `json:"externalSource,omitempty"`
+	// InBaseline is true when the baseline run named in run.baselineRunId
+	// reported a finding with this id. The policy does not fail on it.
+	InBaseline bool `json:"inBaseline,omitempty"`
+	// Related are findings from another engine about the same place and
+	// weakness. Agreement between engines is not verification; nothing about
+	// this finding changes because of it.
+	Related      []string     `json:"related,omitempty"`
+	Expected     string       `json:"expected"`
+	Actual       string       `json:"actual"`
+	EvidenceRefs []string     `json:"evidenceRefs,omitempty"`
+	Verification Verification `json:"verification"`
+	Remediation  string       `json:"remediation,omitempty"`
+	Reproduction []string     `json:"reproduction,omitempty"`
 	// Ref is a short reference to the finding for `sulayi verify`.
 	Ref string `json:"ref"`
 	// Recipe is what `sulayi verify` re-runs. Absent for an imported
@@ -507,12 +529,12 @@ func (r Recipe) Model() model.Recipe {
 
 // ExternalSource is an imported result's provenance.
 type ExternalSource struct {
-	Engine         string `json:"engine"`
-	EngineVersion  string `json:"engineVersion,omitempty"`
-	ExecutablePath string `json:"executablePath,omitempty"`
-	RunID          string `json:"runId,omitempty"`
-	RuleID         string `json:"ruleId"`
-	RuleName       string `json:"ruleName,omitempty"`
+	Engine        string `json:"engine"`
+	EngineVersion string `json:"engineVersion,omitempty"`
+	Image         string `json:"image,omitempty"`
+	RunID         string `json:"runId,omitempty"`
+	RuleID        string `json:"ruleId"`
+	RuleName      string `json:"ruleName,omitempty"`
 	// Severity and Confidence are the engine's own values, unconverted. Sulayi's
 	// severity for these findings is "unassessed", which is the
 	// truthful answer: it has not judged them.
@@ -569,6 +591,7 @@ func Build(res engine.Result, version string) Document {
 			Scope:                  nonNil(res.ScopeEntries),
 			AllowsPrivateAddresses: res.AllowPrivate,
 			StoppedEarly:           res.StoppedEarly,
+			BaselineRunID:          res.BaselineRunID,
 			Requests:               res.Requests,
 			RequestLimit:           res.RequestLimit,
 			CleanupRequests:        res.CleanupRequests,
@@ -645,6 +668,8 @@ func Build(res engine.Result, version string) Document {
 			ResourceID:   f.ResourceID,
 			OwnerID:      f.OwnerIdentityID,
 			External:     externalSource(f.External),
+			Related:      f.Related,
+			InBaseline:   f.InBaseline,
 			Expected:     f.Expected,
 			Actual:       f.Actual,
 			EvidenceRefs: f.EvidenceRefs,
@@ -688,6 +713,11 @@ func Build(res engine.Result, version string) Document {
 	}
 	doc.Adapters = buildAdapterAccount(res.Surface)
 	doc.Engines = buildEngineAccount(res.Engines)
+	doc.Classes = []ClassAccount{}
+	for _, c := range res.Classes {
+		doc.Classes = append(doc.Classes, ClassAccount{Class: c.Class, Status: string(c.Status),
+			Checks: c.Checks, Engines: c.Engines, AssessedBy: c.AssessedBy})
+	}
 	doc.Ownership = Ownership{
 		Statement:          res.Ownership.Statement,
 		BoundariesVerified: res.Ownership.Verified,
@@ -821,7 +851,7 @@ func externalSource(e *model.ExternalSource) *ExternalSource {
 		return nil
 	}
 	return &ExternalSource{
-		Engine: e.Engine, EngineVersion: e.EngineVersion, ExecutablePath: e.ExecutablePath,
+		Engine: e.Engine, EngineVersion: e.EngineVersion, Image: e.Image,
 		RunID: e.RunID, RuleID: e.RuleID, RuleName: e.RuleName,
 		Severity: e.Severity, Confidence: e.Confidence,
 		Location: e.Location, Parameter: e.Parameter,
@@ -838,17 +868,17 @@ func buildEngineAccount(c scanner.Collection) EngineAccount {
 	}
 	for _, o := range c.Outcomes {
 		a.Runs = append(a.Runs, EngineRun{
-			Engine:             o.Engine,
-			Status:             string(o.Status),
-			Version:            o.Provenance.Version,
-			ExecutablePath:     o.Provenance.ExecutablePath,
-			ProvenanceVerified: o.Provenance.Verified,
-			RuleSource:         o.Provenance.RuleSource,
-			Arguments:          o.Provenance.Arguments,
-			Cause:              string(o.Cause),
-			Detail:             o.Detail,
-			Observations:       len(o.Observations),
-			DurationMS:         o.Duration.Milliseconds(),
+			Engine:       o.Engine,
+			Status:       string(o.Status),
+			Version:      o.Provenance.Version,
+			Image:        o.Provenance.Image,
+			Pinned:       o.Provenance.Pinned,
+			RuleSource:   o.Provenance.RuleSource,
+			Arguments:    o.Provenance.Arguments,
+			Cause:        string(o.Cause),
+			Detail:       o.Detail,
+			Observations: len(o.Observations),
+			DurationMS:   o.Duration.Milliseconds(),
 		})
 	}
 	return a

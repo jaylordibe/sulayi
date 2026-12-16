@@ -9,84 +9,75 @@ package evals
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jaylordibe/sulayi/internal/container"
 	"github.com/jaylordibe/sulayi/internal/engine"
+	"github.com/jaylordibe/sulayi/internal/engines"
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/proc"
 	"github.com/jaylordibe/sulayi/internal/report"
 	"github.com/jaylordibe/sulayi/internal/scanner"
 )
 
-// buildEngine compiles a fake engine binary.
-func buildEngine(t *testing.T, src string) string {
-	t.Helper()
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("go toolchain is not available")
+// behaviour is what the fake engine's container does when run.
+type behaviour struct {
+	stdout   string
+	exitCode int
+	// missing means the engine is not installed.
+	missing bool
+}
+
+// fakeRuntime stands in for Docker or Podman: it returns what the engine's
+// container is told to do.
+type fakeRuntime struct{ b behaviour }
+
+func (f fakeRuntime) Run(context.Context, container.RunSpec) (proc.Result, error) {
+	r := proc.Result{Stdout: []byte(f.b.stdout), ExitCode: f.b.exitCode}
+	if f.b.exitCode != 0 {
+		return r, &proc.ExitError{Code: f.b.exitCode}
 	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(dir, "engine")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	cmd := exec.Command("go", "build", "-o", bin, "main.go")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS=")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
-	return bin
+	return r, nil
 }
 
 // jsonlEngine is a fake engine emitting one observation per line, like Nuclei.
 type jsonlEngine struct {
-	bin  string
+	id   string
 	caps []scanner.Capability
+}
+
+func (j jsonlEngine) ident() string {
+	if j.id == "" {
+		return "fakescan"
+	}
+	return j.id
 }
 
 func (j jsonlEngine) Meta() scanner.Meta {
 	return scanner.Meta{
-		ID: "fakescan", Title: "FakeScan", Capabilities: j.caps,
-		Unlocks:     "a weakness class Sulayi does not test natively",
-		InstallHint: "it is a test fixture",
-		// It stands in for an engine whose traffic is constrained, so that the
-		// import pipeline can be exercised; network engines are blocked.
-		Offline: true,
+		ID: j.ident(), Title: "FakeScan", Capabilities: j.caps,
+		Unlocks: "a weakness class Sulayi does not test natively",
 	}
-}
-
-func (j jsonlEngine) Detect(context.Context, scanner.Settings) scanner.Availability {
-	if j.bin == "" {
-		return scanner.Availability{Problem: "no executable was configured"}
-	}
-	return scanner.Availability{Present: true, Path: j.bin, Version: "1.2.3"}
 }
 
 func (jsonlEngine) RequiredProfile(scanner.Settings) model.Profile { return model.ProfileStandard }
 
+func (jsonlEngine) Prerequisite(scanner.Target, scanner.Settings) string { return "" }
+
 func (j jsonlEngine) Invocation(
-	t scanner.Target, s scanner.Settings, w scanner.Workspace, a scanner.Availability,
+	t scanner.Target, _ scanner.Settings, _ engines.Resolved, _ scanner.Workspace,
 ) (scanner.Invocation, error) {
 	return scanner.Invocation{
-		Spec: proc.Spec{Name: "fakescan", Path: j.bin, Args: []string{"-target", t.BaseURL}},
-		Provenance: scanner.Provenance{
-			Engine: "fakescan", Version: a.Version, ExecutablePath: a.Path,
-			RuleSource: "fixture corpus at commit abc1234",
-		},
+		Run:        container.RunSpec{Args: []string{"-target", t.BaseURL}},
+		Provenance: scanner.Provenance{RuleSource: "fixture corpus at commit abc1234"},
 	}, nil
 }
 
 func (j jsonlEngine) Normalize(
-	stdout []byte, w scanner.Workspace, p scanner.Provenance, _ scanner.Settings,
+	stdout []byte, _ scanner.Workspace, _ scanner.Provenance, _ scanner.Settings,
 ) (scanner.Normalized, error) {
 	var out scanner.Normalized
 	for _, line := range strings.Split(strings.TrimSpace(string(stdout)), "\n") {
@@ -103,26 +94,49 @@ func (j jsonlEngine) Normalize(
 	return out, nil
 }
 
-const criticalAlert = `package main
-
-import "fmt"
-
-func main() {
-	fmt.Println(` + "`" +
-	`{"RuleID":"CVE-2021-44228","RuleName":"Log4Shell","Location":"http://127.0.0.1:1/api",` +
+const criticalAlert = `{"RuleID":"CVE-2021-44228","RuleName":"Log4Shell","Location":"http://127.0.0.1:1/api",` +
 	`"SourceSeverity":"critical","SourceConfidence":"","References":["CWE-77","CVE-2021-44228"],` +
-	`"Detail":"template matched"}` + "`" + `)
+	`"Detail":"template matched"}`
+
+const testDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// engineOptions is an installed registry of the fake engines on a fake runtime.
+func engineOptions(b behaviour) scanner.Options {
+	var reg engines.Registry
+	for _, id := range []string{"fakescan", "otherscan"} {
+		reg.Engines = append(reg.Engines, engines.Engine{
+			ID: id, Title: id, Image: "example.org/" + id, Network: engines.NetworkNone,
+			Inputs:    []string{"target"},
+			Resources: engines.Resources{Memory: "1g", CPUs: "1", PIDs: 64},
+			Versions:  []engines.Version{{Version: "1.2.3", Digest: testDigest}},
+		})
+	}
+	return scanner.Options{
+		RunID: "eval-m4", Registry: reg,
+		Runtime: func(context.Context) (scanner.Containers, error) { return fakeRuntime{b}, nil },
+		Resolve: func(_ context.Context, id string) (engines.Resolved, error) {
+			if b.missing {
+				return engines.Resolved{}, errors.Join(engines.ErrNotInstalled, errors.New(id))
+			}
+			e, _ := reg.Engine(id)
+			return engines.Resolved{Engine: e, Version: e.Versions[0], Ref: e.Ref(e.Versions[0])}, nil
+		},
+	}
 }
-`
+
+func required() scanner.Settings {
+	on := true
+	return scanner.Settings{Enabled: &on, TimeoutSeconds: 30}
+}
 
 const sqlClass = scanner.Capability("CWE-89 SQL injection")
 
 // runWithEngine assembles an assessment whose only work is the external engine.
-func runWithEngine(t *testing.T, e scanner.Engine, s scanner.Settings) engine.Result {
+func runWithEngine(t *testing.T, e scanner.Engine, s scanner.Settings, b behaviour) engine.Result {
 	t.Helper()
 	coll := scanner.RunAll(context.Background(), []scanner.Registered{{Engine: e, Settings: s}},
 		scanner.Target{BaseURL: "http://127.0.0.1:1", Profile: model.ProfileStandard},
-		scanner.Options{RunID: "eval-m4"})
+		engineOptions(b))
 
 	res, err := engine.Run(context.Background(), engine.Options{
 		RunID: "eval-m4", Target: "http://127.0.0.1:1", Profile: model.ProfileStandard,
@@ -153,8 +167,8 @@ func engineRow(t *testing.T, res engine.Result, id string) model.CoverageEntry {
 // ---------------------------------------------------------------------------
 
 func TestM4_ExternalAlertTravelsThePipelineAsAnObservation(t *testing.T) {
-	e := jsonlEngine{bin: buildEngine(t, criticalAlert), caps: []scanner.Capability{sqlClass}}
-	res := runWithEngine(t, e, scanner.Settings{Enabled: true, TimeoutSeconds: 30})
+	e := jsonlEngine{caps: []scanner.Capability{sqlClass}}
+	res := runWithEngine(t, e, required(), behaviour{stdout: criticalAlert})
 
 	if len(res.Findings) != 1 {
 		t.Fatalf("findings = %d, want 1", len(res.Findings))
@@ -174,7 +188,7 @@ func TestM4_ExternalAlertTravelsThePipelineAsAnObservation(t *testing.T) {
 	}
 	for name, got := range map[string]string{
 		"engine": f.External.Engine, "version": f.External.EngineVersion,
-		"executable": f.External.ExecutablePath, "rule": f.External.RuleID,
+		"image": f.External.Image, "rule": f.External.RuleID,
 		"source severity": f.External.Severity, "rule provenance": f.External.RuleProvenance,
 	} {
 		if got == "" {
@@ -196,8 +210,8 @@ func TestM4_ExternalAlertTravelsThePipelineAsAnObservation(t *testing.T) {
 	if len(doc.Engines.Runs) != 1 || doc.Engines.Runs[0].Status != "completed" {
 		t.Fatalf("the engine run is not reported: %+v", doc.Engines)
 	}
-	if doc.Engines.Runs[0].ProvenanceVerified {
-		t.Error("a user-installed binary was reported as verified")
+	if !doc.Engines.Runs[0].Pinned || !strings.HasSuffix(doc.Engines.Runs[0].Image, "@"+testDigest) {
+		t.Errorf("the run does not record the pinned image: %+v", doc.Engines.Runs[0])
 	}
 	if doc.Findings[0].External == nil || doc.Findings[0].External.Severity != "critical" {
 		t.Error("engine provenance did not survive into the JSON report")
@@ -219,8 +233,7 @@ func TestM4_ExternalAlertTravelsThePipelineAsAnObservation(t *testing.T) {
 
 // An engine's alert must never fail a build on its own.
 func TestM4_ExternalObservationsCannotFailTheBuild(t *testing.T) {
-	e := jsonlEngine{bin: buildEngine(t, criticalAlert)}
-	res := runWithEngine(t, e, scanner.Settings{Enabled: true, TimeoutSeconds: 30})
+	res := runWithEngine(t, jsonlEngine{}, required(), behaviour{stdout: criticalAlert})
 	doc := report.Build(res, "test")
 
 	if doc.Assurance.ConfirmedFindings != 0 {
@@ -241,25 +254,15 @@ func TestM4_ExternalObservationsCannotFailTheBuild(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestM4_EngineFailureDoesNotMakeTheReportCleaner(t *testing.T) {
-	cases := map[string]string{
-		"missing binary": "",
-		"crash": `package main
-import "os"
-func main() { os.Exit(2) }
-`,
-		"malformed output": `package main
-import "fmt"
-func main() { fmt.Println("{not json") }
-`,
+	cases := map[string]behaviour{
+		"not installed":    {missing: true},
+		"crash":            {exitCode: 2},
+		"malformed output": {stdout: "{not json"},
 	}
-	for name, src := range cases {
+	for name, b := range cases {
 		t.Run(name, func(t *testing.T) {
-			var bin string
-			if src != "" {
-				bin = buildEngine(t, src)
-			}
-			e := jsonlEngine{bin: bin, caps: []scanner.Capability{sqlClass}}
-			res := runWithEngine(t, e, scanner.Settings{Enabled: true, TimeoutSeconds: 30})
+			e := jsonlEngine{caps: []scanner.Capability{sqlClass}}
+			res := runWithEngine(t, e, required(), b)
 
 			row := engineRow(t, res, "fakescan")
 			if row.Disposition != model.DispositionBlocked {
@@ -305,8 +308,8 @@ func main() { fmt.Println("{not json") }
 // with its provenance attached: "assessed by Nuclei against these templates" and
 // "assessed" are different claims.
 func TestM4_SuccessfulEngineQualifiesRatherThanErasesCoverage(t *testing.T) {
-	e := jsonlEngine{bin: buildEngine(t, criticalAlert), caps: []scanner.Capability{sqlClass}}
-	res := runWithEngine(t, e, scanner.Settings{Enabled: true, TimeoutSeconds: 30})
+	e := jsonlEngine{caps: []scanner.Capability{sqlClass}}
+	res := runWithEngine(t, e, required(), behaviour{stdout: criticalAlert})
 
 	var found bool
 	for _, c := range res.ClassesNotAssessed {
@@ -330,12 +333,11 @@ func TestM4_SuccessfulEngineQualifiesRatherThanErasesCoverage(t *testing.T) {
 
 // Two engines reporting the same thing is not verification.
 func TestM4_AgreementBetweenEnginesIsNotConfirmation(t *testing.T) {
-	bin := buildEngine(t, criticalAlert)
 	coll := scanner.RunAll(context.Background(), []scanner.Registered{
-		{Engine: jsonlEngine{bin: bin}, Settings: scanner.Settings{Enabled: true, TimeoutSeconds: 30}},
-		{Engine: secondEngine{jsonlEngine{bin: bin}}, Settings: scanner.Settings{Enabled: true, TimeoutSeconds: 30}},
+		{Engine: jsonlEngine{}, Settings: required()},
+		{Engine: jsonlEngine{id: "otherscan"}, Settings: required()},
 	}, scanner.Target{BaseURL: "http://127.0.0.1:1", Profile: model.ProfileStandard},
-		scanner.Options{RunID: "eval"})
+		engineOptions(behaviour{stdout: criticalAlert}))
 
 	if len(coll.Findings) != 2 {
 		t.Fatalf("findings = %d, want one per engine", len(coll.Findings))
@@ -347,35 +349,42 @@ func TestM4_AgreementBetweenEnginesIsNotConfirmation(t *testing.T) {
 	}
 }
 
-// secondEngine is a second engine reporting the same alert.
-type secondEngine struct{ jsonlEngine }
-
-func (s secondEngine) Meta() scanner.Meta {
-	m := s.jsonlEngine.Meta()
-	m.ID, m.Title = "otherscan", "OtherScan"
-	return m
-}
-
-func (s secondEngine) Invocation(
-	t scanner.Target, st scanner.Settings, w scanner.Workspace, a scanner.Availability,
-) (scanner.Invocation, error) {
-	inv, err := s.jsonlEngine.Invocation(t, st, w, a)
-	inv.Provenance.Engine = "otherscan"
-	return inv, err
-}
-
 // A run with no engines configured says so rather than staying silent.
 func TestM4_NoEnginesConfiguredIsStated(t *testing.T) {
-	res := runWithEngine(t, jsonlEngine{}, scanner.Settings{Enabled: false})
+	off := false
+	res := runWithEngine(t, jsonlEngine{}, scanner.Settings{Enabled: &off}, behaviour{})
 	doc := report.Build(res, "test")
-	if !strings.Contains(doc.Engines.Statement, "not enabled") &&
-		!strings.Contains(doc.Engines.Statement, "No external scanning engine") {
+	if !strings.Contains(doc.Engines.Statement, "0 external engine(s) completed") ||
+		!strings.Contains(doc.Engines.Statement, "1 were not selected") {
 		t.Errorf("statement = %q", doc.Engines.Statement)
 	}
 	// A skipped engine adds no ledger row: the ledger accounts for planned work.
 	for _, e := range res.Coverage {
 		if e.Dimension == scanner.DimensionEngine {
 			t.Errorf("a disabled engine produced a ledger row: %+v", e)
+		}
+	}
+}
+
+// Each class names only the engines that assessed it.
+func TestM4_EachClassNamesOnlyItsOwnEngine(t *testing.T) {
+	other := scanner.Capability("CWE-798 Use of hard-coded credentials")
+	coll := scanner.RunAll(context.Background(), []scanner.Registered{
+		{Engine: jsonlEngine{caps: []scanner.Capability{sqlClass}}, Settings: required()},
+		{Engine: jsonlEngine{id: "otherscan", caps: []scanner.Capability{other}}, Settings: required()},
+	}, scanner.Target{BaseURL: "http://127.0.0.1:1", Profile: model.ProfileStandard},
+		engineOptions(behaviour{stdout: criticalAlert}))
+	res, err := engine.Run(context.Background(), engine.Options{
+		RunID: "eval-m4", Target: "http://127.0.0.1:1", Profile: model.ProfileStandard,
+		Surface: engine.Surface{SpecDerived: true}, Engines: coll,
+		Concurrency: 1, RequestsPerSecond: 100, Now: func() time.Time { return time.Unix(0, 0) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range res.ClassesNotAssessed {
+		if strings.HasPrefix(c, string(sqlClass)) && strings.Contains(c, "otherscan") {
+			t.Errorf("SQL injection is credited to an engine that did not cover it: %q", c)
 		}
 	}
 }

@@ -119,6 +119,11 @@ var Classes = []Class{
 		WSTG: []string{"WSTG-CONF-07", "WSTG-CONF-12", "WSTG-CLNT-09"}},
 	{ID: "CWE-614", Name: "session cookie without Secure or HttpOnly", OWASP: "API8:2023 Security Misconfiguration",
 		WSTG: []string{"WSTG-SESS-02"}},
+	{ID: "CWE-327", Name: "weak transport security (deprecated TLS, a certificate that does not verify or is expiring)",
+		OWASP: "API8:2023 Security Misconfiguration", WSTG: []string{"WSTG-CRYP-01"},
+		Checks: []string{"tls-configuration"},
+		Partial: " — assessed only for the target's own origin, for TLS 1.0 and 1.1 with the cipher suites Go " +
+			"offers, and for the leaf certificate; weak cipher suites within TLS 1.2 are not enumerated"},
 	{ID: "CWE-1395", Name: "known vulnerable component or misconfiguration (CVE/technology templates)",
 		OWASP: "A06:2021 Vulnerable and Outdated Components", WSTG: []string{"WSTG-INFO-08"}},
 }

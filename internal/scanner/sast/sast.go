@@ -1,4 +1,5 @@
-// Package sast runs Semgrep or opengrep as an external engine.
+// Package sast runs opengrep or Semgrep CE as an external engine, in a
+// container with no network and the checkout mounted read-only (ADR-0030).
 //
 // One integration covers both, and that is an evidence-based choice rather than
 // symmetry for its own sake. opengrep is a fork of Semgrep's open-source engine:
@@ -16,178 +17,91 @@
 package sast
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/jaylordibe/sulayi/internal/container"
+	"github.com/jaylordibe/sulayi/internal/engines"
 	"github.com/jaylordibe/sulayi/internal/model"
-	"github.com/jaylordibe/sulayi/internal/proc"
 	"github.com/jaylordibe/sulayi/internal/scanner"
 )
 
-// candidates are the executables looked for, in order.
-//
-// opengrep first: it is the fork without the telemetry default and without the
-// registry-licensing question, so an operator who has both installed gets the
-// one with fewer surprises unless they say otherwise.
-var candidates = []string{"opengrep", "semgrep"}
+// containerSource and containerRules are where the checkout and the rules are
+// mounted, read-only. Results name files relative to containerSource, so no
+// host path reaches a report.
+const (
+	containerSource = "/src"
+	containerRules  = "/rules"
+	opengrepBinary  = "/opt/sulayi/opengrep"
+)
 
-// isOpengrep reports whether an executable is opengrep rather than Semgrep.
-//
-// The two forks diverged in their command line, so this decides which argument
-// vector is built. It is a name check because there is nothing better: asking
-// the binary costs a process per run, and a wrong answer here fails loudly with
-// "unknown option" rather than silently, which is the safe direction.
-func isOpengrep(path string) bool {
-	return strings.Contains(strings.ToLower(filepath.Base(path)), "opengrep")
+// Engine is the static-analysis integration, for one of the two analysers.
+type Engine struct {
+	opengrep bool
 }
 
-// Engine is the static-analysis integration.
-type Engine struct{}
+// Opengrep returns the integration that runs opengrep, the preferred analyser.
+func Opengrep() scanner.Engine { return Engine{opengrep: true} }
 
-// New returns the static-analysis engine.
-func New() scanner.Engine { return Engine{} }
+// Semgrep returns the integration that runs Semgrep CE.
+func Semgrep() scanner.Engine { return Engine{} }
+
+// For returns the analyser an operator chose: opengrep unless "semgrep".
+func For(name string) scanner.Engine {
+	if name == "semgrep" {
+		return Semgrep()
+	}
+	return Opengrep()
+}
+
+// Capability is what a source analyser covers: whatever the supplied rules
+// look for, which Sulayi cannot know, so it names no weakness class.
+const Capability scanner.Capability = "source analysis (bring your own rules; registry rules are not redistributable)"
 
 // Meta identifies the engine.
-func (Engine) Meta() scanner.Meta {
+func (e Engine) Meta() scanner.Meta {
+	id, title := "semgrep", "Semgrep CE"
+	if e.opengrep {
+		id, title = "opengrep", "opengrep"
+	}
 	return scanner.Meta{
-		ID:    "sast",
-		Title: "Semgrep/opengrep",
-		// It reads the operator's source tree and local rule files and never
-		// contacts the target. Semgrep's own version check and metrics are
-		// switched off by its argument vector; opengrep has neither.
-		Offline: true,
-		Capabilities: []scanner.Capability{
-			"source analysis (bring your own rules; registry rules are not redistributable)",
-		},
+		ExitStatusIsError: true,
+		ID:                id,
+		Title:             title,
+		Capabilities:      []scanner.Capability{Capability},
 		Unlocks: "source-level observations from rules you supply, for classes runtime testing " +
 			"cannot reach",
-		InstallHint: "Install opengrep (https://github.com/opengrep/opengrep) or Semgrep " +
-			"(https://semgrep.dev) and point engines.sast.executable at it. Sulayi " +
-			"never downloads or installs an engine, and ships no rules.",
 	}
 }
 
-// RequiredProfile is the profile a source scan needs.
-//
-// Verification rather than discovery, but not because it is dangerous to the
-// target: it sends no traffic at all. It sits here because it reads an
-// application's source, which is a different kind of access from reading a
-// specification, and because a profile is the place an operator states what
-// this run is allowed to touch.
-// RequiredProfile is the safety profile a source-analysis run needs.
-//
-// Discovery, which is the lowest rung. The profiles grade risk to the target,
-// and this engine sends the target nothing at all: it reads a checkout the
-// operator pointed at and never opens a socket. Requiring verification made the
-// safest engine unavailable at the safest profile — an operator assessing a
-// production system under `discovery` could not run the one analysis that cannot
-// possibly affect it.
-//
-// The risk this engine does carry is to the operator, not the target: it
-// executes a third-party binary over their source. That is governed by the fact
-// that nothing runs unless it is explicitly enabled and its executable
-// configured, which is the same gate every engine has.
+// RequiredProfile is safe: the analyser reads local files and has no network.
 func (Engine) RequiredProfile(scanner.Settings) model.Profile { return model.ProfileSafe }
 
-// Detect resolves the executable and asks it for its version.
-func (Engine) Detect(ctx context.Context, s scanner.Settings) scanner.Availability {
-	path, err := resolve(s.Executable)
-	if err != nil {
-		return scanner.Availability{Problem: err.Error()}
-	}
-	res, runErr := scanner.ProbeVersion(ctx, proc.Spec{
-		Name: "sast --version", Path: path, Args: []string{"--version"},
-		Env: []string{}, Timeout: scanner.DefaultVersionTimeout,
-		MaxStdout: 64 << 10, MaxStderr: 64 << 10,
-	})
-	version := parseVersion(string(res.Stdout) + " " + res.Stderr)
-	if version == "" {
-		problem := "the executable did not report a recognisable version"
-		if runErr != nil {
-			problem = fmt.Sprintf("the version probe failed: %v", runErr)
-		}
-		return scanner.Availability{Problem: problem, Path: path}
-	}
-	warn := []string{
-		"the executable at " + path + " is whatever is installed; Sulayi records its " +
-			"path and self-reported version but cannot establish its provenance",
-	}
-	if !isOpengrep(path) {
-		warn = append(warn, "Semgrep's metrics default to AUTO, which sends telemetry when rules "+
-			"are pulled from its registry. Sulayi passes --metrics=off and requires "+
-			"local rules, but the setting is the engine's and can be changed elsewhere")
-	}
-	return scanner.Availability{Present: true, Path: path, Version: version, Warnings: warn}
-}
-
-func resolve(configured string) (string, error) {
-	if configured != "" {
-		info, err := os.Stat(configured)
-		if err != nil {
-			return "", fmt.Errorf("the configured executable %s cannot be read: %w", configured, err)
-		}
-		if info.IsDir() {
-			return "", fmt.Errorf("the configured executable %s is a directory", configured)
-		}
-		return filepath.Abs(configured)
-	}
-	for _, name := range candidates {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
-	}
-	return "", errors.New("neither opengrep nor semgrep was found on PATH and none is configured " +
-		"at engines.sast.executable")
-}
-
-func parseVersion(out string) string {
-	for _, field := range strings.Fields(proc.Sanitize(out, 4096)) {
-		trimmed := strings.TrimPrefix(field, "v")
-		if trimmed == "" || !strings.Contains(trimmed, ".") {
-			continue
-		}
-		if _, err := strconv.Atoi(strings.SplitN(trimmed, ".", 2)[0]); err == nil {
-			return field
-		}
+// Prerequisite is a local rule source. Sulayi ships no rules.
+func (Engine) Prerequisite(_ scanner.Target, s scanner.Settings) string {
+	if strings.TrimSpace(s.RuleSource) == "" {
+		return "source analysis needs rules at engines.sast.rules; Sulayi ships none and will not " +
+			"pull them from a registry"
 	}
 	return ""
 }
 
-// Invocation builds the argument vector.
-func (Engine) Invocation(
-	t scanner.Target, s scanner.Settings, w scanner.Workspace, a scanner.Availability,
+// Invocation builds the container run.
+func (e Engine) Invocation(
+	t scanner.Target, s scanner.Settings, r engines.Resolved, _ scanner.Workspace,
 ) (scanner.Invocation, error) {
-	if t.SourceRoot == "" {
-		return scanner.Invocation{}, errors.New(
-			"no source root is configured; a static analyser needs an application checkout to read")
-	}
-	root, err := filepath.Abs(t.SourceRoot)
+	root, err := realDir(t.SourceRoot)
 	if err != nil {
 		return scanner.Invocation{}, fmt.Errorf("the source root is not usable: %w", err)
 	}
-	if info, err := os.Stat(root); err != nil || !info.IsDir() {
-		return scanner.Invocation{}, fmt.Errorf("the source root %s is not a readable directory", root)
-	}
 
 	rules := strings.TrimSpace(s.RuleSource)
-	if rules == "" {
-		return scanner.Invocation{}, errors.New(
-			"no rule source is configured at engines.sast.rules. Sulayi ships no rules " +
-				"and will not pull them from a registry: registry rules carry their own licence, " +
-				"fetching them is an unannounced network call, and a corpus that changes between " +
-				"runs makes results incomparable")
-	}
-	// A rule source must be a local path. A registry shorthand such as
-	// `p/default` (sulayi:refuses-registry) would fetch rules over the network
-	// and, for Semgrep, turn metrics on.
 	if !isLocalPath(rules) {
 		return scanner.Invocation{}, fmt.Errorf(
 			"the rule source %q is not a local path. Sulayi only accepts local rules: a "+
@@ -198,110 +112,132 @@ func (Engine) Invocation(
 	if err != nil {
 		return scanner.Invocation{}, fmt.Errorf("the rule source path is not usable: %w", err)
 	}
-	if _, err := os.Stat(absRules); err != nil {
+	if real, err := filepath.EvalSymlinks(absRules); err == nil {
+		absRules = real
+	}
+	info, err := os.Stat(absRules)
+	if err != nil {
 		return scanner.Invocation{}, fmt.Errorf("the rule source %s cannot be read", absRules)
 	}
+	rulesInContainer := containerRules
+	if !info.IsDir() {
+		rulesInContainer = containerRules + "/" + sanitizeName(filepath.Base(absRules))
+	}
 
-	// The two engines do NOT share a command line, and assuming they did meant
-	// the preferred one could never run.
-	//
-	// opengrep is a fork of Semgrep's open-source engine, and M4 recorded that
-	// supporting both "cost a name in a list". Running the real opengrep v1.29
-	// showed otherwise: it rejects `--metrics` outright — it removed telemetry
-	// rather than making it configurable — and has no `--output`,
-	// `--disable-version-check`, `--quiet`, `--timeout` or `--max-target-bytes`
-	// either. Every Sulayi run with opengrep configured therefore exited 2 with
-	// "unknown option '--metrics'" and was correctly reported as blocked, which
-	// is the right failure but for a reason that was ours.
-	//
-	// The flags below are the ones the installed binary's own `scan --help`
-	// lists. Semgrep keeps the argument vector it had, which was written against
-	// Semgrep's documented CLI — see the limitation recorded in
-	// docs/engines/README.md, because that one has not been run.
-	var args []string
-	if isOpengrep(a.Path) {
-		args = []string{
-			"--config", absRules,
-			// Structured output on stdout: opengrep has no --output.
+	run := container.RunSpec{
+		ReadOnlyRoot: true,
+		Tmpfs:        []string{"/tmp"},
+		Env:          map[string]string{"HOME": "/tmp", "XDG_CACHE_HOME": "/tmp", "XDG_CONFIG_HOME": "/tmp"},
+		Mounts: []container.Mount{
+			{Source: root, Target: containerSource, ReadOnly: true},
+			{Source: absRules, Target: rulesInContainer, ReadOnly: true},
+		},
+	}
+	if e.opengrep {
+		if r.Artifact == "" {
+			return scanner.Invocation{}, errors.New("the opengrep binary was not resolved")
+		}
+		run.Entrypoint = opengrepBinary
+		run.Mounts = append(run.Mounts, container.Mount{Source: r.Artifact, Target: opengrepBinary, ReadOnly: true})
+		run.Args = []string{
+			"scan",
+			"--config", rulesInContainer,
 			"--json",
-			// Rules decide what is scanned, not the repository's ignore file.
 			"--no-git-ignore",
-			// Keep the rule id the rule's author wrote.
-			//
-			// By default a rule loaded from a local path is renamed to include
-			// that path, so `sulayi-marker` in /tmp/xyz/rules.yaml becomes
-			// `tmp.xyz.rules.sulayi-marker`. That puts the operator's directory
-			// layout into every finding, and — because a rules directory is
-			// often a temporary or per-checkout path — changes the finding id
-			// between runs of the same assessment, which breaks both
-			// deduplication and the reproducibility this project claims.
+			// Without it a rule loaded from a file is renamed to include the
+			// file's path, so the operator's layout ends up in every finding.
 			"--no-rewrite-rule-ids",
-			root,
+			containerSource,
 		}
 	} else {
-		args = []string{
-			"--config", absRules,
-			// Structured output, never scraped terminal text.
+		// Semgrep's metrics and version check would be network calls; the
+		// container has no network, and they are turned off as well so the
+		// run does not spend its budget timing out on them.
+		run.Env["SEMGREP_SEND_METRICS"] = "off"
+		run.Args = []string{
+			"semgrep", "scan",
+			"--config", rulesInContainer,
 			"--json",
-			"--output", w.OutputPath,
-			// No telemetry. Semgrep's default is AUTO, which sends when rules
-			// come from its registry; this is off regardless.
 			"--metrics=off",
-			// Never prompt, never open a browser, never require an account.
 			"--disable-version-check",
 			"--quiet",
 			"--no-git-ignore",
-			// Keep the rule id the rule's author wrote; see the opengrep branch.
 			"--no-rewrite-rule-ids",
-			// Bounds inside the engine, on top of the supervisor's.
 			"--timeout", strconv.Itoa(perRuleTimeoutSeconds),
 			"--max-target-bytes", strconv.Itoa(maxTargetBytes),
-			root,
+			containerSource,
 		}
 	}
 
 	return scanner.Invocation{
-		Spec: proc.Spec{Name: "sast", Path: a.Path, Args: args},
-		// A Python-based analyser needs a temporary directory and, for
-		// Semgrep, a home for its cache. Nothing else, and never a credential.
-		EnvNames: []string{"HOME", "TMPDIR", "PATH"},
+		Run: run,
 		Provenance: scanner.Provenance{
-			Engine:         "sast",
-			Version:        a.Version,
-			ExecutablePath: a.Path,
-			RuleSource:     describeRules(absRules),
-			Verified:       false,
+			RuleSource: describeRules(absRules) + "; " + r.Provenance(),
 		},
 	}, nil
 }
 
+// realDir resolves a directory to its real absolute path, because the runtime
+// refuses a mount source that is a symbolic link.
+func realDir(p string) (string, error) {
+	if p == "" {
+		return "", errors.New("no source root is configured")
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(real); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("%s is not a readable directory", real)
+	}
+	return real, nil
+}
+
+// sanitizeName keeps a mounted file name to characters a container path may
+// carry.
+func sanitizeName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('_')
+		}
+	}
+	if b.Len() == 0 || strings.Trim(b.String(), ".") == "" {
+		return "rules.yaml"
+	}
+	return b.String()
+}
+
+// Per-file budgets passed to Semgrep, so one pathological file cannot consume
+// the whole run.
 const (
 	perRuleTimeoutSeconds = 30
 	maxTargetBytes        = 2000000
 )
 
 // isLocalPath reports whether a rule source is a filesystem path rather than a
-// registry identifier or URL.
+// registry identifier such as "p/default", "r/..." or "auto".
 func isLocalPath(v string) bool {
-	if strings.Contains(v, "://") {
-		return false
-	}
-	// Semgrep registry shorthands look like `p/default`, `r/go`, or `auto`. sulayi:refuses-registry
-	if v == "auto" {
+	if v == "" || strings.Contains(v, "://") || v == "auto" {
 		return false
 	}
 	if filepath.IsAbs(v) || strings.HasPrefix(v, ".") {
 		return true
 	}
-	// A bare `p/xxx` or `r/xxx` is a registry reference; a real relative
-	// directory almost always has more structure or exists on disk.
 	if _, err := os.Stat(v); err == nil {
 		return true
 	}
 	return false
 }
 
-// describeRules records where the rules came from and pins them if it can.
+// describeRules records where the rules came from, pinned to a commit when the
+// directory is a git checkout.
 func describeRules(path string) string {
 	desc := "operator-supplied rules at " + path
 	if head, err := gitHead(path); err == nil && head != "" {
@@ -311,7 +247,7 @@ func describeRules(path string) string {
 		"different rules)"
 }
 
-// gitHead reads a checkout's HEAD without running git.
+// gitHead reads a checkout's current commit without running git.
 func gitHead(path string) (string, error) {
 	dir := path
 	if info, err := os.Stat(path); err == nil && !info.IsDir() {
@@ -365,16 +301,12 @@ type output struct {
 
 // Normalize reads the JSON document.
 func (Engine) Normalize(
-	stdout []byte, w scanner.Workspace, p scanner.Provenance, _ scanner.Settings,
+	stdout []byte, _ scanner.Workspace, p scanner.Provenance, _ scanner.Settings,
 ) (scanner.Normalized, error) {
-	raw, err := os.ReadFile(w.OutputPath)
-	if err != nil {
-		if len(stdout) == 0 {
-			return scanner.Normalized{}, errors.New(
-				"no results document was written and nothing was produced on stdout")
-		}
-		raw = stdout
+	if len(stdout) == 0 {
+		return scanner.Normalized{}, errors.New("the analyser produced no results document")
 	}
+	raw := stdout
 
 	var doc output
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -386,9 +318,9 @@ func (Engine) Normalize(
 		if r.CheckID == "" {
 			continue
 		}
-		location := r.Path
+		location := strings.TrimPrefix(strings.TrimPrefix(r.Path, containerSource), "/")
 		if r.Start.Line > 0 {
-			location = fmt.Sprintf("%s:%d", r.Path, r.Start.Line)
+			location = fmt.Sprintf("%s:%d", location, r.Start.Line)
 		}
 		out.Observations = append(out.Observations, scanner.Observation{
 			RuleID:   r.CheckID,
@@ -418,7 +350,7 @@ func (Engine) Normalize(
 	}
 
 	if !out.Partial {
-		out.Covered = Engine{}.Meta().Capabilities
+		out.Covered = []scanner.Capability{Capability}
 	}
 	out.Limitations = append(out.Limitations,
 		"static analysis reports what the supplied rules match in source: "+p.RuleSource+

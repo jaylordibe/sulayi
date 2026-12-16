@@ -200,7 +200,10 @@ func narrow(cfg *config.Config, r model.Recipe) error {
 	cfg.Discovery.Surface.Enabled = &no
 	cfg.Discovery.Crawl.Enabled = &no
 	cfg.Adapters.Use = nil
-	cfg.Engines.Nuclei.Enabled, cfg.Engines.ZAP.Enabled, cfg.Engines.SAST.Enabled = false, false, false
+	for _, e := range []*config.Engine{&cfg.Engines.Nuclei, &cfg.Engines.ZAP, &cfg.Engines.SAST,
+		&cfg.Engines.Trivy, &cfg.Engines.Gitleaks, &cfg.Engines.Schemathesis} {
+		e.Enabled = &no
+	}
 	// The operation's expectation is the recipe's; the access policy would
 	// otherwise re-decide it.
 	cfg.Access.Protected, cfg.Access.Public = nil, nil

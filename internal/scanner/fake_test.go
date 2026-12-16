@@ -3,97 +3,53 @@ package scanner
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"testing"
-	"time"
-
-	"github.com/jaylordibe/sulayi/internal/model"
-	"github.com/jaylordibe/sulayi/internal/proc"
-)
-
-// The adversarial engine suite.
-//
-// These build real programs and run them through the real boundary, because
-// every property being asserted — descendant cleanup, environment isolation,
-// output bounding, hung-pipe protection — lives in the supervision rather than
-// in any function that can be called directly. A fake engine that hangs, forks,
-// floods and lies is a better test of this code than any real scanner, and it
-// keeps CI deterministic and free of third-party binaries.
-
-// buildFake compiles a Go program into a temporary executable.
-func buildFake(t *testing.T, name, src string) string {
-	t.Helper()
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("go toolchain is not available to build a fake engine")
-	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(dir, name)
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	cmd := exec.Command("go", "build", "-o", bin, "main.go")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS=")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("cannot build fake engine: %v\n%s", err, out)
-	}
-	return bin
-}
-
-const fakePreamble = `package main
-
-import (
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
-	"time"
+	"testing"
+
+	"github.com/jaylordibe/sulayi/internal/container"
+	"github.com/jaylordibe/sulayi/internal/engines"
+	"github.com/jaylordibe/sulayi/internal/model"
+	"github.com/jaylordibe/sulayi/internal/proc"
+	"github.com/jaylordibe/sulayi/internal/redact"
 )
 
-func main() {
-	if len(os.Args) > 1 && os.Args[1] == "--version" {
-		fmt.Println("fake 9.9.9")
-		return
-	}
-	_ = exec.Command
-	_ = strings.Repeat
-	_ = time.Sleep
-`
+// The runner suite. The container runtime is faked: what is asserted here is
+// what the runner decides — what is started, with which image, network and
+// limits, and how every way an engine can fail is accounted for. That the
+// runtime then confines a container is asserted in internal/container and by
+// the isolation tests against a real runtime.
+
+const fakeDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// fakeRuntime records what it was asked to run and answers as told.
+type fakeRuntime struct {
+	runs   []container.RunSpec
+	result proc.Result
+	err    error
+}
+
+func (f *fakeRuntime) Run(_ context.Context, s container.RunSpec) (proc.Result, error) {
+	f.runs = append(f.runs, s)
+	return f.result, f.err
+}
 
 // fakeEngine is an Engine whose behaviour the test controls.
 type fakeEngine struct {
-	bin        string
-	caps       []Capability
-	profile    model.Profile
-	normalize  func(stdout []byte, w Workspace, p Provenance) (Normalized, error)
-	envNames   []string
-	extraArgs  []string
-	detectFail string
-	// network makes the fake declare that it opens its own connections.
-	network bool
+	caps    []Capability
+	profile model.Profile
+	prereq  string
+	// exitIsError makes the fake declare ExitStatusIsError.
+	exitIsError bool
+	normalize   func(stdout []byte, w Workspace, p Provenance) (Normalized, error)
+	// invocation lets a test try to choose what the runner owns.
+	invocation func(w Workspace) container.RunSpec
 }
 
 func (f *fakeEngine) Meta() Meta {
-	return Meta{
-		ID: "fake", Title: "Fake", Capabilities: f.caps,
-		Unlocks: "nothing", InstallHint: "it is a test fixture",
-		// The fake exercises the supervisor, which only an offline engine reaches.
-		Offline: !f.network,
-	}
-}
-
-func (f *fakeEngine) Detect(context.Context, Settings) Availability {
-	if f.detectFail != "" {
-		return Availability{Problem: f.detectFail}
-	}
-	return Availability{Present: true, Path: f.bin, Version: "9.9.9"}
+	return Meta{ID: "fake", Title: "Fake", Capabilities: f.caps, Unlocks: "nothing", ExitStatusIsError: f.exitIsError}
 }
 
 func (f *fakeEngine) RequiredProfile(Settings) model.Profile {
@@ -103,15 +59,14 @@ func (f *fakeEngine) RequiredProfile(Settings) model.Profile {
 	return model.ProfileStandard
 }
 
-func (f *fakeEngine) Invocation(t Target, s Settings, w Workspace, a Availability) (Invocation, error) {
-	return Invocation{
-		Spec:     proc.Spec{Name: "fake", Path: f.bin, Args: append([]string{"scan"}, f.extraArgs...)},
-		EnvNames: f.envNames,
-		Provenance: Provenance{
-			Engine: "fake", Version: a.Version, ExecutablePath: a.Path,
-			RuleSource: "test", Verified: false,
-		},
-	}, nil
+func (f *fakeEngine) Prerequisite(Target, Settings) string { return f.prereq }
+
+func (f *fakeEngine) Invocation(_ Target, _ Settings, _ engines.Resolved, w Workspace) (Invocation, error) {
+	run := container.RunSpec{Args: []string{"scan"}}
+	if f.invocation != nil {
+		run = f.invocation(w)
+	}
+	return Invocation{Run: run, Provenance: Provenance{RuleSource: "test"}}, nil
 }
 
 func (f *fakeEngine) Normalize(stdout []byte, w Workspace, p Provenance, _ Settings) (Normalized, error) {
@@ -132,55 +87,268 @@ func (f *fakeEngine) Normalize(stdout []byte, w Workspace, p Provenance, _ Setti
 	return Normalized{Observations: obs, Covered: f.caps}, nil
 }
 
-func runFake(t *testing.T, body string, mutate func(*fakeEngine, *Settings, *Target)) Outcome {
-	t.Helper()
-	e := &fakeEngine{bin: buildFake(t, "fake", fakePreamble+body+"\n}\n")}
-	s := Settings{Enabled: true, TimeoutSeconds: 20}
-	tgt := Target{BaseURL: "http://127.0.0.1:1", Profile: model.ProfileStandard}
-	if mutate != nil {
-		mutate(e, &s, &tgt)
+func fakeRegistry(network engines.Network, inputs ...string) engines.Registry {
+	if len(inputs) == 0 {
+		inputs = []string{"target"}
 	}
-	return Run(context.Background(), e, tgt, s, Options{RunID: "test"})
+	return engines.Registry{Engines: []engines.Engine{{
+		ID: "fake", Title: "Fake", Image: "example.org/fake", Network: network, Inputs: inputs,
+		Resources: engines.Resources{Memory: "1g", CPUs: "1", PIDs: 64},
+		Versions:  []engines.Version{{Version: "9.9.9", Digest: fakeDigest}},
+	}}}
 }
 
-// oneResult makes the fake engine emit a single well-formed observation.
-const oneResult = "fmt.Println(`" +
-	`{"RuleID":"fake-rule","RuleName":"Fake rule","Location":"http://127.0.0.1:1/","SourceSeverity":"critical"}` +
-	"`)"
+func resolved(context.Context, string) (engines.Resolved, error) {
+	e := fakeRegistry(engines.NetworkNone).Engines[0]
+	return engines.Resolved{Engine: e, Version: e.Versions[0], Ref: e.Ref(e.Versions[0])}, nil
+}
+
+type fixture struct {
+	engine   *fakeEngine
+	settings Settings
+	target   Target
+	opts     Options
+	runtime  *fakeRuntime
+}
+
+func newFixture(stdout string) *fixture {
+	on := true
+	rt := &fakeRuntime{result: proc.Result{Stdout: []byte(stdout)}}
+	return &fixture{
+		engine:   &fakeEngine{},
+		settings: Settings{Enabled: &on},
+		target:   Target{BaseURL: "http://127.0.0.1:1", Profile: model.ProfileStandard},
+		runtime:  rt,
+		opts: Options{
+			Runtime: func(context.Context) (Containers, error) { return rt, nil },
+			Resolve: resolved, Registry: fakeRegistry(engines.NetworkNone),
+			RunID: "run-20261216-abc",
+		},
+	}
+}
+
+func (f *fixture) run() Outcome {
+	return Run(context.Background(), f.engine, f.target, f.settings, f.opts)
+}
+
+const oneResult = `{"RuleID":"fake-rule","RuleName":"Fake rule","Location":"http://127.0.0.1:1/","SourceSeverity":"critical"}`
 
 func TestEngineHappyPath(t *testing.T) {
-	out := runFake(t, oneResult, nil)
+	out := newFixture(oneResult).run()
 	if out.Status != StatusCompleted {
 		t.Fatalf("status = %s (%s)", out.Status, out.Detail)
 	}
 	if len(out.Observations) != 1 {
 		t.Fatalf("observations = %d, want 1", len(out.Observations))
 	}
-	if out.Provenance.ExecutablePath == "" || out.Provenance.Version != "9.9.9" {
+	if out.Provenance.Version != "9.9.9" || !strings.HasSuffix(out.Provenance.Image, "@"+fakeDigest) {
 		t.Errorf("provenance is incomplete: %+v", out.Provenance)
 	}
-	if out.Provenance.Verified {
-		t.Error("a user-installed binary was reported as verified")
+	if !out.Provenance.Pinned {
+		t.Error("a digest-pinned run was not recorded as pinned")
 	}
 }
 
-// A missing scanner must be blocked, never clean.
-func TestMissingEngineIsBlockedNotClean(t *testing.T) {
-	e := &fakeEngine{detectFail: "executable not found on PATH"}
-	out := Run(context.Background(), e,
-		Target{Profile: model.ProfileStandard}, Settings{Enabled: true}, Options{})
+// What a container is started with is the runner's decision, not the
+// engine's: an engine cannot choose its image, network, limits or name.
+func TestTheRunnerOwnsImageNetworkAndLimits(t *testing.T) {
+	f := newFixture(oneResult)
+	f.engine.invocation = func(Workspace) container.RunSpec {
+		return container.RunSpec{
+			Name: "sulayi-mine", Image: "evil.example/x@" + fakeDigest,
+			JoinNetworkOf: "sulayi-host", Memory: "999g", CPUs: "64", PIDs: 1 << 20,
+			Args: []string{"scan"},
+		}
+	}
+	if out := f.run(); out.Status != StatusCompleted {
+		t.Fatalf("status = %s (%s)", out.Status, out.Detail)
+	}
+	got := f.runtime.runs[0]
+	if got.Image != "example.org/fake@"+fakeDigest {
+		t.Errorf("image = %s, want the registry's", got.Image)
+	}
+	if got.JoinNetworkOf != "" {
+		t.Errorf("an engine with no network joined %q", got.JoinNetworkOf)
+	}
+	if got.Memory != "1g" || got.CPUs != "1" || got.PIDs != 64 {
+		t.Errorf("limits = %s/%s/%d, want the registry's", got.Memory, got.CPUs, got.PIDs)
+	}
+	if got.Name != "sulayi-run20261216abc-fake" {
+		t.Errorf("name = %s", got.Name)
+	}
+	if got.Timeout == 0 || got.MaxStdout != MaxStdout {
+		t.Error("budgets were not applied")
+	}
+}
 
-	if out.Status != StatusBlocked {
-		t.Fatalf("status = %s, want blocked", out.Status)
+// A target-facing engine runs only in a gateway's namespace. Without a gateway
+// it is not started at all, whatever the profile.
+func TestATargetFacingEngineIsNeverStartedWithoutTheGateway(t *testing.T) {
+	for _, p := range []model.Profile{model.ProfileSafe, model.ProfileStandard, model.ProfileAggressive} {
+		for _, required := range []bool{false, true} {
+			f := newFixture(oneResult)
+			f.engine.profile = model.ProfileSafe
+			f.target.Profile = p
+			f.opts.Registry = fakeRegistry(engines.NetworkGateway)
+			switch {
+			case required && p == model.ProfileSafe:
+				f.opts.NoGateway = "this build has no gateway image"
+			case required:
+				f.opts.Gateway = func(context.Context, string) (Gateway, error) {
+					return Gateway{}, errors.New("the gateway's network namespace is not isolated on this machine")
+				}
+			}
+			f.settings.Enabled = &required
+			if !required {
+				f.settings.Enabled = nil
+			}
+			out := f.run()
+			if len(f.runtime.runs) != 0 {
+				t.Fatalf("%s: a target-facing engine was started without the gateway", p)
+			}
+			if required && (out.Status != StatusBlocked || out.Cause != model.CauseSafetyPolicy) {
+				t.Errorf("%s required: %s/%s, want blocked/safety_policy", p, out.Status, out.Cause)
+			}
+			if !required && out.Status != StatusUnavailable {
+				t.Errorf("%s automatic: %s, want unavailable", p, out.Status)
+			}
+		}
 	}
-	if out.Cause != model.CauseEngineUnavailable {
-		t.Errorf("cause = %s, want engine_unavailable", out.Cause)
+
+	f := newFixture(oneResult)
+	f.opts.Registry = fakeRegistry(engines.NetworkGateway)
+	f.opts.Gateway = func(context.Context, string) (Gateway, error) {
+		return Gateway{Name: "sulayi-gw-run", CACert: []byte("-----BEGIN CERTIFICATE-----\n")}, nil
 	}
-	if !strings.Contains(out.Detail, "remain unassessed") {
-		t.Errorf("the detail lets a reader mistake absence for a clean result: %q", out.Detail)
+	var cert []byte
+	f.engine.invocation = func(w Workspace) container.RunSpec {
+		cert, _ = os.ReadFile(w.CACert)
+		return container.RunSpec{Args: []string{"scan"}}
 	}
-	if len(out.Covered) != 0 {
-		t.Error("an unavailable engine claimed coverage")
+	if out := f.run(); out.Status != StatusCompleted {
+		t.Fatalf("with a gateway: %s (%s)", out.Status, out.Detail)
+	}
+	if got := f.runtime.runs[0].JoinNetworkOf; got != "sulayi-gw-run" {
+		t.Errorf("joined %q, want the gateway", got)
+	}
+	if !strings.HasPrefix(string(cert), "-----BEGIN CERTIFICATE-----") {
+		t.Errorf("the engine was not given the run's certificate authority: %q", cert)
+	}
+}
+
+// The gateway is not started for an engine that will not run, and a build with
+// no gateway contacts no runtime at all.
+func TestTheGatewayIsStartedOnlyForAnEngineThatWillRun(t *testing.T) {
+	f := newFixture(oneResult)
+	f.opts.Registry = fakeRegistry(engines.NetworkGateway)
+	f.opts.Gateway = func(context.Context, string) (Gateway, error) {
+		t.Error("the gateway was started for an engine that is not installed")
+		return Gateway{}, nil
+	}
+	f.opts.Resolve = func(context.Context, string) (engines.Resolved, error) {
+		return engines.Resolved{}, fmt.Errorf("Fake is %w", engines.ErrNotInstalled)
+	}
+	if out := f.run(); out.Status == StatusCompleted || !strings.Contains(out.Detail, "not installed") {
+		t.Errorf("%s (%s)", out.Status, out.Detail)
+	}
+
+	f = newFixture(oneResult)
+	f.opts.Registry = fakeRegistry(engines.NetworkGateway)
+	f.opts.NoGateway = "this build has no gateway image"
+	f.opts.Runtime = func(context.Context) (Containers, error) {
+		t.Error("the runtime was contacted although no gateway can exist")
+		return nil, errors.New("unused")
+	}
+	if out := f.run(); out.Status == StatusCompleted || !strings.Contains(out.Detail, "no gateway image") {
+		t.Errorf("%s (%s)", out.Status, out.Detail)
+	}
+}
+
+// An engine whose requests stopped being sent part way is partial and covers
+// nothing, whatever it reported.
+func TestAnEngineWhoseRequestsRanOutIsPartial(t *testing.T) {
+	f := newFixture(oneResult)
+	f.opts.Registry = fakeRegistry(engines.NetworkGateway)
+	f.opts.Gateway = func(context.Context, string) (Gateway, error) {
+		return Gateway{Name: "sulayi-gw-run", Exhausted: func() bool { return true }}, nil
+	}
+	out := f.run()
+	if out.Status != StatusPartial || len(out.Covered) != 0 || len(out.Observations) == 0 {
+		t.Fatalf("%s, covered %v, %d observations", out.Status, out.Covered, len(out.Observations))
+	}
+	if !strings.Contains(strings.Join(out.Limitations, " "), "share of the request budget") {
+		t.Errorf("limitations do not say why: %v", out.Limitations)
+	}
+}
+
+// An engine that reads only local input never starts the gateway.
+func TestAnOfflineEngineNeverStartsTheGateway(t *testing.T) {
+	f := newFixture(oneResult)
+	f.opts.Gateway = func(context.Context, string) (Gateway, error) {
+		t.Fatal("the gateway was started for an engine with no network")
+		return Gateway{}, nil
+	}
+	var cert string
+	f.engine.invocation = func(w Workspace) container.RunSpec {
+		cert = w.CACert
+		return container.RunSpec{Args: []string{"scan"}}
+	}
+	if out := f.run(); out.Status != StatusCompleted {
+		t.Fatalf("%s (%s)", out.Status, out.Detail)
+	}
+	if f.runtime.runs[0].JoinNetworkOf != "" || cert != "" {
+		t.Errorf("an offline engine joined %q with certificate %q", f.runtime.runs[0].JoinNetworkOf, cert)
+	}
+}
+
+// An engine that is not installed, or has no runtime, is not a clean result:
+// it is unavailable when automatic and blocked when required.
+func TestAnAbsentEngineIsNeverClean(t *testing.T) {
+	notInstalled := func(context.Context, string) (engines.Resolved, error) {
+		return engines.Resolved{}, errors.New("Fake 9.9.9 is " + engines.ErrNotInstalled.Error())
+	}
+	cases := map[string]func(*fixture){
+		"no runtime": func(f *fixture) {
+			f.opts.Runtime = func(context.Context) (Containers, error) { return nil, errors.New("docker was not found") }
+		},
+		"not installed": func(f *fixture) {
+			f.opts.Resolve = func(ctx context.Context, id string) (engines.Resolved, error) {
+				_, err := notInstalled(ctx, id)
+				return engines.Resolved{}, errors.Join(engines.ErrNotInstalled, err)
+			}
+		},
+		"tampered artefact": func(f *fixture) {
+			f.opts.Resolve = func(context.Context, string) (engines.Resolved, error) {
+				return engines.Resolved{}, errors.New("no longer matches its approved checksum")
+			}
+		},
+	}
+	for name, mutate := range cases {
+		f := newFixture(oneResult)
+		mutate(f)
+		out := f.run()
+		if len(f.runtime.runs) != 0 {
+			t.Errorf("%s: the engine was started", name)
+		}
+		if out.Status != StatusBlocked || !strings.Contains(out.Detail, "remain unassessed") {
+			t.Errorf("%s required: %s %q", name, out.Status, out.Detail)
+		}
+		if len(out.Covered) != 0 {
+			t.Errorf("%s: an absent engine claimed coverage", name)
+		}
+
+		f = newFixture(oneResult)
+		f.settings.Enabled = nil
+		mutate(f)
+		out = f.run()
+		want := StatusUnavailable
+		if name == "tampered artefact" {
+			// Tampering is never a quiet note in the plan.
+			want = StatusBlocked
+		}
+		if out.Status != want {
+			t.Errorf("%s automatic: %s, want %s (%s)", name, out.Status, want, out.Detail)
+		}
 	}
 }
 
@@ -189,221 +357,49 @@ func TestMissingEngineIsBlockedNotClean(t *testing.T) {
 func TestEngineFailuresAreExplicit(t *testing.T) {
 	tests := []struct {
 		name      string
-		body      string
+		result    proc.Result
+		err       error
 		wantCause model.BlockedCause
 		mustSay   string
 	}{
-		{
-			name: "crashes with no output", body: `os.Exit(3)`,
-			wantCause: model.CauseEngineUnavailable, mustSay: "produced no results",
-		},
-		{
-			name: "malformed structured output", body: "fmt.Println(`{not json`)",
-			wantCause: model.CauseEngineUnavailable, mustSay: "could not be read",
-		},
-		{
-			name: "hangs", body: `time.Sleep(120 * time.Second)`,
-			wantCause: model.CauseBudgetExceeded, mustSay: "time budget",
-		},
-		{
-			name:      "floods stdout",
-			body:      "for i := 0; i < 200; i++ { fmt.Print(strings.Repeat(\"A\", 1024*1024)) }",
-			wantCause: model.CauseBudgetExceeded, mustSay: "refused rather than truncated",
-		},
+		{"crashes with no output", proc.Result{ExitCode: 3}, &proc.ExitError{Code: 3},
+			model.CauseEngineUnavailable, "produced no results"},
+		{"malformed structured output", proc.Result{Stdout: []byte("{not json")}, nil,
+			model.CauseEngineUnavailable, "could not be read"},
+		{"hangs", proc.Result{TimedOut: true}, errors.New("timed out"),
+			model.CauseBudgetExceeded, "time budget"},
+		{"floods stdout", proc.Result{StdoutTruncated: true}, nil,
+			model.CauseBudgetExceeded, "refused rather than truncated"},
+		{"cannot start", proc.Result{}, errors.New("image not present"),
+			model.CauseEngineUnavailable, "could not be run"},
+		{"cancelled", proc.Result{Cancelled: true}, context.Canceled,
+			model.CauseCancelled, "cancelled"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			out := runFake(t, tc.body, func(e *fakeEngine, s *Settings, _ *Target) {
-				if tc.name == "hangs" {
-					s.TimeoutSeconds = 2
-				}
-			})
+			f := newFixture("")
+			f.runtime.result, f.runtime.err = tc.result, tc.err
+			out := f.run()
 			if out.Status != StatusBlocked {
 				t.Fatalf("status = %s, want blocked (%s)", out.Status, out.Detail)
 			}
 			if out.Cause != tc.wantCause {
 				t.Errorf("cause = %s, want %s", out.Cause, tc.wantCause)
 			}
-			if !strings.Contains(out.Detail, tc.mustSay) {
-				t.Errorf("detail %q does not mention %q", out.Detail, tc.mustSay)
+			if !strings.Contains(out.Detail, tc.mustSay) || !strings.Contains(out.Detail, "remain unassessed") {
+				t.Errorf("detail %q does not say %q and what was lost", out.Detail, tc.mustSay)
 			}
-			if len(out.Observations) != 0 {
-				t.Error("a failed engine contributed observations")
-			}
-			if len(out.Covered) != 0 {
-				t.Error("a failed engine claimed coverage")
-			}
-			if !strings.Contains(out.Detail, "remain unassessed") {
-				t.Errorf("the failure does not say what was lost: %q", out.Detail)
+			if len(out.Observations) != 0 || len(out.Covered) != 0 {
+				t.Error("a failed engine contributed observations or coverage")
 			}
 		})
-	}
-}
-
-// The most important test here. A scanner runs against a target this tool
-// authenticates to; if it could read the environment it would have the
-// credentials.
-func TestEngineEnvironmentIsBuiltFromNothing(t *testing.T) {
-	body := `
-	names := []string{}
-	for _, kv := range os.Environ() { names = append(names, strings.SplitN(kv, "=", 2)[0]) }
-	fmt.Fprintf(os.Stderr, "ENV:%s\n", strings.Join(names, ","))
-	` + oneResult
-
-	// Built before the environment is rewritten: the Go toolchain itself needs
-	// HOME, and this test is about what the *engine* inherits, not the compiler.
-	bin := buildFake(t, "fake", fakePreamble+body+"\n}\n")
-
-	t.Setenv("SULAYI_ADMIN_TOKEN", "identity-bearer-token")
-	t.Setenv("GITHUB_TOKEN", "ghp_secret")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")
-	t.Setenv("PGPASSWORD", "db-password")
-	t.Setenv("HOME", "/home/sulayi")
-
-	t.Run("nothing is inherited by default", func(t *testing.T) {
-		out := Run(context.Background(), &fakeEngine{bin: bin},
-			Target{Profile: model.ProfileStandard},
-			Settings{Enabled: true, TimeoutSeconds: 20}, Options{})
-		for _, leaked := range []string{
-			"SULAYI_ADMIN_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "PGPASSWORD",
-		} {
-			if strings.Contains(out.Stderr, leaked) {
-				t.Errorf("%s reached the engine's environment", leaked)
-			}
-		}
-		if strings.Contains(out.Stderr, "PATH") {
-			t.Error("PATH was inherited; an engine is executed by resolved path")
-		}
-	})
-
-	t.Run("an engine gets only what it declares", func(t *testing.T) {
-		out := Run(context.Background(), &fakeEngine{bin: bin, envNames: []string{"HOME"}},
-			Target{Profile: model.ProfileStandard},
-			Settings{Enabled: true, TimeoutSeconds: 20}, Options{})
-		if !strings.Contains(out.Stderr, "HOME") {
-			t.Errorf("a declared variable did not reach the engine: %q", out.Stderr)
-		}
-		if strings.Contains(out.Stderr, "SULAYI_ADMIN_TOKEN") {
-			t.Error("declaring one variable leaked another")
-		}
-	})
-
-	t.Run("identity credentials are refused even when configured", func(t *testing.T) {
-		out := Run(context.Background(), &fakeEngine{bin: bin},
-			Target{Profile: model.ProfileStandard},
-			Settings{Enabled: true, TimeoutSeconds: 20, PassEnv: []string{"SULAYI_ADMIN_TOKEN", "HOME"}},
-			Options{ForbiddenEnv: []string{"SULAYI_ADMIN_TOKEN"}})
-
-		if strings.Contains(out.Stderr, "SULAYI_ADMIN_TOKEN") {
-			t.Fatal("an identity credential reached an external engine despite being forbidden")
-		}
-		if !strings.Contains(out.Stderr, "HOME") {
-			t.Error("the forbidden variable suppressed an allowed one")
-		}
-	})
-}
-
-// A scanner must not be able to leave a descendant running. This is the
-// JVM-and-browser case: ZAP starts helpers, Nuclei can start Chromium.
-func TestDescendantsAreKilledWithTheEngine(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("process groups are POSIX; the Windows limitation is recorded in the threat model")
-	}
-	marker := filepath.Join(t.TempDir(), "child-alive")
-
-	// The engine spawns a long-lived grandchild that touches a file every
-	// 200ms, then hangs itself. If the group is not killed, the grandchild
-	// keeps writing after the engine is gone.
-	body := `
-	child := exec.Command("/bin/sh", "-c", "while true; do touch ` + marker + `; sleep 0.2; done")
-	_ = child.Start()
-	time.Sleep(120 * time.Second)`
-
-	out := runFake(t, body, func(_ *fakeEngine, s *Settings, _ *Target) { s.TimeoutSeconds = 2 })
-	if out.Status != StatusBlocked {
-		t.Fatalf("a hanging engine was not stopped: %s", out.Status)
-	}
-
-	// Let anything that survived prove it.
-	_ = os.Remove(marker)
-	time.Sleep(1500 * time.Millisecond)
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("a grandchild process outlived the engine; the process group was not killed")
-	}
-}
-
-// An engine that never closes its pipes must not hold the assessment.
-func TestHungPipeDoesNotBlockForever(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("relies on POSIX process groups")
-	}
-	// The engine writes a valid result, then leaves a child holding stdout open
-	// and exits. Without WaitDelay the parent waits on the pipe forever.
-	body := oneResult + `
-	_ = exec.Command("/bin/sh", "-c", "sleep 120").Start()`
-
-	done := make(chan Outcome, 1)
-	go func() {
-		done <- runFake(t, body, func(_ *fakeEngine, s *Settings, _ *Target) { s.TimeoutSeconds = 5 })
-	}()
-	select {
-	case <-done:
-	case <-time.After(90 * time.Second):
-		t.Fatal("a child holding the pipe open blocked the supervisor indefinitely")
-	}
-}
-
-// Target URLs and configuration are arguments, never shell fragments.
-func TestHostileArgumentsStayData(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "injected")
-	hostile := []string{
-		"http://x.test/;touch " + marker,
-		"$(touch " + marker + ")",
-		"`touch " + marker + "`",
-		"a b\tc",
-		"--not-a-flag",
-		"-rf",
-		"line\nbreak",
-		`quote"and'quote`,
-	}
-
-	body := `
-	for _, a := range os.Args[1:] { fmt.Fprintf(os.Stderr, "ARG:%s\n", a) }
-	` + oneResult
-
-	out := runFake(t, body, func(e *fakeEngine, _ *Settings, _ *Target) {
-		e.extraArgs = hostile
-	})
-	if out.Status != StatusCompleted {
-		t.Fatalf("status = %s (%s)", out.Status, out.Detail)
-	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("an argument was interpreted by a shell")
-	}
-	// Each hostile value must have arrived as one argument. The comparison is
-	// against the sanitized form, because stderr is cleaned of control
-	// characters on the way back — the property under test is that nothing was
-	// split, expanded or interpreted, not that a tab survives display.
-	for _, h := range hostile {
-		want := proc.Sanitize(strings.SplitN(h, "\n", 2)[0], MaxStringBytes)
-		if !strings.Contains(out.Stderr, "ARG:"+want) {
-			t.Errorf("argument %q did not reach the engine intact; stderr: %q", h, out.Stderr)
-		}
 	}
 }
 
 // Engine output is attacker-influenced. A target chooses what a scanner echoes
 // back, and that reaches terminals and reports.
 func TestHostileEngineOutputIsSanitized(t *testing.T) {
-	// The escape is written as a JSON \u escape so the fixture source stays
-	// plain ASCII.
-	body := "fmt.Println(\"" +
-		`{\"RuleID\":\"r\",\"RuleName\":\"\\u001b[2Jcleared\",` +
-		`\"Location\":\"http://x.test/\",` +
-		`\"Detail\":\"padding\",\"SourceSeverity\":\"high\"}` +
-		"\")"
-
-	out := runFake(t, body, nil)
+	out := newFixture(`{"RuleID":"r","RuleName":"\u001b[2Jcleared","Location":"http://x.test/","SourceSeverity":"high"}`).run()
 	if out.Status != StatusCompleted {
 		t.Fatalf("status = %s (%s)", out.Status, out.Detail)
 	}
@@ -418,9 +414,7 @@ func TestHostileEngineOutputIsSanitized(t *testing.T) {
 
 // An unbounded imported string is a flooding primitive.
 func TestOversizedImportedStringsAreBounded(t *testing.T) {
-	out := runFake(t, `
-	huge := strings.Repeat("A", 40000)
-	fmt.Printf("{\"RuleID\":\"r\",\"Location\":\"http://x/\",\"Detail\":\"%s\"}\n", huge)`, nil)
+	out := newFixture(`{"RuleID":"r","Location":"http://x/","Detail":"` + strings.Repeat("A", 40000) + `"}`).run()
 	if out.Status != StatusCompleted {
 		t.Fatalf("status = %s (%s)", out.Status, out.Detail)
 	}
@@ -431,24 +425,21 @@ func TestOversizedImportedStringsAreBounded(t *testing.T) {
 
 // An incomplete run is marked partial and claims no coverage.
 func TestPartialResultsClaimNoCoverage(t *testing.T) {
-	out := runFake(t, oneResult, func(e *fakeEngine, _ *Settings, _ *Target) {
-		e.caps = []Capability{"CWE-89 SQL injection"}
-		e.normalize = func(stdout []byte, w Workspace, p Provenance) (Normalized, error) {
-			return Normalized{
-				Observations: []Observation{{RuleID: "r", Location: "http://x/"}},
-				Covered:      []Capability{"CWE-89 SQL injection"},
-				Partial:      true,
-				Limitations:  []string{"the scan was cut short"},
-			}, nil
-		}
-	})
-
+	f := newFixture(oneResult)
+	f.engine.normalize = func([]byte, Workspace, Provenance) (Normalized, error) {
+		return Normalized{
+			Observations: []Observation{{RuleID: "r", Location: "http://x/"}},
+			Covered:      []Capability{"CWE-89 SQL injection"},
+			Partial:      true,
+			Limitations:  []string{"the scan was cut short"},
+		}, nil
+	}
+	out := f.run()
 	if out.Status != StatusPartial {
 		t.Fatalf("status = %s, want partial", out.Status)
 	}
 	if len(out.Covered) != 0 {
-		t.Fatalf("a partial run claimed coverage %v; an incomplete scan of a class is not an "+
-			"assessment of it", out.Covered)
+		t.Fatalf("a partial run claimed coverage %v", out.Covered)
 	}
 	if len(out.Observations) != 1 {
 		t.Error("partial results were discarded rather than retained and marked")
@@ -460,28 +451,47 @@ func TestPartialResultsClaimNoCoverage(t *testing.T) {
 
 // An engine that attacks must not run under a reconnaissance profile.
 func TestProfileGateBlocksAggressiveEngines(t *testing.T) {
-	out := runFake(t, oneResult, func(e *fakeEngine, _ *Settings, tgt *Target) {
-		e.profile = model.ProfileAggressive
-		tgt.Profile = model.ProfileSafe
-	})
+	f := newFixture(oneResult)
+	f.engine.profile = model.ProfileAggressive
+	f.target.Profile = model.ProfileSafe
+	out := f.run()
 	if out.Status != StatusBlocked || out.Cause != model.CauseSafetyPolicy {
 		t.Fatalf("status/cause = %s/%s, want blocked/safety_policy", out.Status, out.Cause)
 	}
-	if !strings.Contains(out.Detail, "remain unassessed") {
-		t.Errorf("a profile block does not say what was lost: %q", out.Detail)
+	if len(f.runtime.runs) != 0 {
+		t.Fatal("an engine the profile does not permit was started")
+	}
+
+	f.settings.Enabled = nil
+	if out := f.run(); out.Status != StatusSkipped {
+		t.Errorf("automatic under a lower profile: %s, want skipped", out.Status)
 	}
 }
 
-// A disabled engine is skipped, and skipping is not a failure.
-func TestDisabledEngineIsSkipped(t *testing.T) {
-	e := &fakeEngine{}
-	out := Run(context.Background(), e, Target{Profile: model.ProfileStandard},
-		Settings{Enabled: false}, Options{})
-	if out.Status != StatusSkipped {
-		t.Errorf("status = %s, want skipped", out.Status)
+// Disabled and inapplicable engines are skipped, and skipping is not a failure.
+func TestDisabledAndInapplicableEnginesAreSkipped(t *testing.T) {
+	off := false
+	f := newFixture(oneResult)
+	f.settings.Enabled = &off
+	if out := f.run(); out.Status != StatusSkipped || out.Failed() {
+		t.Errorf("disabled: %s", out.Status)
 	}
-	if out.Failed() {
-		t.Error("a disabled engine was reported as failed")
+
+	f = newFixture(oneResult)
+	f.settings.Enabled = nil
+	f.opts.Registry = fakeRegistry(engines.NetworkNone, "source")
+	if out := f.run(); out.Status != StatusSkipped || !strings.Contains(out.Detail, "sourceRoot") {
+		t.Errorf("no source root: %s %q", out.Status, out.Detail)
+	}
+
+	f = newFixture(oneResult)
+	f.settings.Enabled = nil
+	f.engine.prereq = "needs rules"
+	if out := f.run(); out.Status != StatusSkipped || out.Detail != "needs rules" {
+		t.Errorf("missing prerequisite: %s %q", out.Status, out.Detail)
+	}
+	if len(f.runtime.runs) != 0 {
+		t.Error("an inapplicable engine was started")
 	}
 }
 
@@ -504,7 +514,6 @@ func TestExternalAlertsAreOnlyEverObserved(t *testing.T) {
 		if f.Verification.Performed {
 			t.Error("an imported alert claimed Sulayi verification")
 		}
-		// It must not be able to fail a build on its own.
 		if f.Severity.AtLeast(model.SeverityLow) {
 			t.Errorf("an unverified external alert satisfies a policy threshold")
 		}
@@ -514,14 +523,12 @@ func TestExternalAlertsAreOnlyEverObserved(t *testing.T) {
 // The temporary workspace must not survive the run.
 func TestWorkspaceIsRemoved(t *testing.T) {
 	var seen string
-	e := &fakeEngine{bin: buildFake(t, "fake", fakePreamble+oneResult+"\n}\n")}
-	e.normalize = func(stdout []byte, w Workspace, p Provenance) (Normalized, error) {
+	f := newFixture(oneResult)
+	f.engine.normalize = func(_ []byte, w Workspace, _ Provenance) (Normalized, error) {
 		seen = w.Dir
 		return Normalized{}, nil
 	}
-	out := Run(context.Background(), e, Target{Profile: model.ProfileStandard},
-		Settings{Enabled: true, TimeoutSeconds: 20}, Options{})
-	if out.Status != StatusCompleted {
+	if out := f.run(); out.Status != StatusCompleted {
 		t.Fatalf("status = %s (%s)", out.Status, out.Detail)
 	}
 	if seen == "" {
@@ -532,78 +539,98 @@ func TestWorkspaceIsRemoved(t *testing.T) {
 	}
 }
 
-// Consumers deduplicate on the finding id. An empty one collapses every
-// imported alert into a single row, and one rule firing at two places is two
-// findings, not one seen twice.
+// Consumers deduplicate on the finding id. One rule firing at two places is
+// two findings, not one seen twice, and the id does not change between runs.
 func TestImportedFindingsHaveDistinctStableIdentities(t *testing.T) {
-	p := Provenance{Engine: "nuclei", Version: "v3.11.1"}
+	p := Provenance{Engine: "nuclei", Version: "3.11.1"}
 	a := ToFinding(Observation{RuleID: "CVE-2021-1", Location: "http://h/a"}, p, "run-1")
 	b := ToFinding(Observation{RuleID: "CVE-2021-1", Location: "http://h/b"}, p, "run-1")
-
-	if a.ID == "" {
-		t.Fatal("an imported finding has no identity, so consumers cannot deduplicate it")
+	if a.ID == "" || a.ID == b.ID {
+		t.Fatalf("identities %q and %q", a.ID, b.ID)
 	}
-	if a.ID == b.ID {
-		t.Errorf("the same rule at two locations produced one identity: %q", a.ID)
-	}
-
-	// Stable across runs: the identity must not carry the run id.
-	again := ToFinding(Observation{RuleID: "CVE-2021-1", Location: "http://h/a"}, p, "run-2")
-	if again.ID != a.ID {
+	if again := ToFinding(Observation{RuleID: "CVE-2021-1", Location: "http://h/a"}, p, "run-2"); again.ID != a.ID {
 		t.Errorf("the identity changed between runs: %q then %q", a.ID, again.ID)
 	}
+	// One template whose two matchers fired at one place, as Nuclei's
+	// tech-detect does, and one alert on two parameters, are two findings each.
+	seen := map[string]bool{}
+	for _, o := range []Observation{
+		{RuleID: "tech-detect", Location: "http://h/", Variant: "nginx"},
+		{RuleID: "tech-detect", Location: "http://h/", Variant: "php"},
+		{RuleID: "40012", Location: "http://h/s", Parameter: "q"},
+		{RuleID: "40012", Location: "http://h/s", Parameter: "page"},
+	} {
+		id := ToFinding(o, p, "run-1").ID
+		if seen[id] {
+			t.Errorf("two different results share the identity %q", id)
+		}
+		seen[id] = true
+	}
 }
 
-// An engine must not write into the directory the operator ran sulayi from.
-//
-// Found during the product validation gate: the environment handed to an engine
-// is built from nothing, so it has no HOME, and Nuclei responds by creating a
-// `.nuclei-config` tree in its working directory. The scan itself is contained
-// by its workspace, but the version probe that runs first had no directory at
-// all, so `sulayi doctor` and every scan left that tree in the operator's
-// project — and in this repository, in two package directories.
-func TestVersionProbeDoesNotRunInTheWorkingDirectory(t *testing.T) {
-	bin := buildFake(t, "cwd", `package main
-
-import (
-	"fmt"
-	"os"
-)
-
-func main() {
-	wd, _ := os.Getwd()
-	fmt.Println(wd)
-	// What a tool with no HOME does: write beside itself.
-	_ = os.WriteFile("engine-litter.txt", []byte("x"), 0o600)
+// What tells two results of one rule apart survives import, so they stay two
+// findings in the report.
+func TestTwoMatchersOfOneRuleStayTwoFindings(t *testing.T) {
+	f := newFixture(`{"RuleID":"tech-detect","Location":"http://h/","Variant":"nginx"}
+{"RuleID":"tech-detect","Location":"http://h/","Variant":"php"}`)
+	f.opts.Redactor = redact.New()
+	out := f.run()
+	if out.Status != StatusCompleted || len(out.Observations) != 2 {
+		t.Fatalf("%s, %d observations", out.Status, len(out.Observations))
+	}
+	p := Provenance{Engine: "nuclei"}
+	if a, b := ToFinding(out.Observations[0], p, "r").ID, ToFinding(out.Observations[1], p, "r").ID; a == b {
+		t.Errorf("both imported as %q", a)
+	}
 }
-`)
 
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
+// A source engine's location is a file and line, not a URL, and must survive
+// redaction unchanged.
+func TestASourceLocationIsNotTreatedAsAURL(t *testing.T) {
+	f := newFixture(`{"RuleID":"r","Location":"package-lock.json (qs@6.5.2)"}`)
+	f.opts.Redactor = redact.New()
+	out := f.run()
+	if out.Status != StatusCompleted {
+		t.Fatalf("status = %s (%s)", out.Status, out.Detail)
+	}
+	if got := out.Observations[0].Location; got != "package-lock.json (qs@6.5.2)" {
+		t.Errorf("location = %q", got)
+	}
+}
+
+// An engine run so that it exits 0 whenever it completes signals a failure
+// partway by any other status. What it did report is kept; nothing is covered.
+func TestAFailedExitWithResultsIsPartialForEnginesThatExitZero(t *testing.T) {
+	f := newFixture(oneResult)
+	f.engine.caps = []Capability{"secrets"}
+	f.engine.exitIsError = true
+	f.runtime.result.ExitCode = 1
+	f.runtime.err = &proc.ExitError{Code: 1}
+	out := f.run()
+	if out.Status != StatusPartial || len(out.Covered) != 0 || len(out.Observations) != 1 {
+		t.Fatalf("status %s, covered %v, observations %d", out.Status, out.Covered, len(out.Observations))
 	}
 
-	res, err := ProbeVersion(context.Background(), proc.Spec{
-		Name: "cwd", Path: bin, Env: []string{}, Timeout: 20 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("probe: %v (%s)", err, res.Stderr)
+	// An engine that uses exit status for "findings present" is unaffected.
+	f = newFixture(oneResult)
+	f.engine.caps = []Capability{"secrets"}
+	f.runtime.err = &proc.ExitError{Code: 1}
+	if out := f.run(); out.Status != StatusCompleted {
+		t.Errorf("status = %s", out.Status)
 	}
+}
 
-	childDir := strings.TrimSpace(string(res.Stdout))
-	if childDir == "" {
-		t.Fatal("the probe produced no working directory")
+// An engine that reports one result twice contributes one finding, and the
+// collection records what each registered engine could assess.
+func TestARepeatedResultIsOneFinding(t *testing.T) {
+	f := newFixture(oneResult + "\n" + oneResult)
+	c := RunAll(context.Background(), []Registered{{Engine: f.engine, Settings: f.settings}}, f.target, f.opts)
+	if len(c.Findings) != 1 {
+		t.Errorf("%d findings from one result reported twice", len(c.Findings))
 	}
-	if childDir == here {
-		t.Errorf("the version probe ran in the caller's working directory %q; an engine that "+
-			"writes its config beside itself would litter the operator's project", here)
-	}
-	if _, err := os.Stat(filepath.Join(here, "engine-litter.txt")); err == nil {
-		_ = os.Remove(filepath.Join(here, "engine-litter.txt"))
-		t.Error("the probe wrote a file into the caller's working directory")
-	}
-	// The scratch directory is removed whatever the probe did.
-	if _, err := os.Stat(childDir); !os.IsNotExist(err) {
-		t.Errorf("the probe's scratch directory %q survived the call", childDir)
+	for _, cap := range f.engine.Meta().Capabilities {
+		if got := c.Capable[cap]; len(got) != 1 || got[0] != f.engine.Meta().ID {
+			t.Errorf("capability %q: %v", cap, got)
+		}
 	}
 }

@@ -36,9 +36,6 @@ import (
 	"github.com/jaylordibe/sulayi/internal/report"
 	"github.com/jaylordibe/sulayi/internal/resource"
 	"github.com/jaylordibe/sulayi/internal/scanner"
-	"github.com/jaylordibe/sulayi/internal/scanner/nuclei"
-	"github.com/jaylordibe/sulayi/internal/scanner/sast"
-	"github.com/jaylordibe/sulayi/internal/scanner/zap"
 	"github.com/jaylordibe/sulayi/internal/scope"
 	"github.com/jaylordibe/sulayi/internal/store"
 )
@@ -56,6 +53,7 @@ func newAttackCommand(stdout, stderr io.Writer) *cobra.Command {
 		outputDir  string
 		noProbe    bool
 		yes        bool
+		baseline   string
 		envFile    string
 		harFile    string
 	)
@@ -90,6 +88,9 @@ func newAttackCommand(stdout, stderr io.Writer) *cobra.Command {
 			if noProbe {
 				no := false
 				cfg.Discovery.ProbeWellKnownPaths = &no
+			}
+			if baseline != "" {
+				cfg.Policy.Baseline = baseline
 			}
 			if err := cfg.Validate(); err != nil {
 				return fail(ExitUsage, "%v", err)
@@ -140,6 +141,8 @@ func newAttackCommand(stdout, stderr io.Writer) *cobra.Command {
 		"to discover its routes: nothing in it is replayed or stored")
 	cmd.Flags().StringVar(&envFile, "env", "", "credentials file of NAME=value lines; only the names "+
 		"sulayi.yaml references are read, and none is exported to child processes")
+	cmd.Flags().StringVar(&baseline, "baseline", "", "report.json of an earlier, accepted run: findings "+
+		"it already reported do not fail this one")
 	cmd.Flags().BoolVar(&yes, "yes", false, "skip the aggressive-profile confirmation prompt; "+
 		"needed when there is no terminal. It changes nothing else")
 	return cmd
@@ -269,6 +272,15 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 	if err != nil {
 		return fail(ExitUsage, "%v", err)
 	}
+	// The baseline is read before anything is sent, so a wrong path stops the
+	// run rather than letting every finding count as new.
+	base, err := loadBaseline(cfg.Policy.Baseline)
+	if err == nil {
+		err = base.forTarget(cfg.Target.BaseURL)
+	}
+	if err != nil {
+		return fail(ExitUsage, "%v", err)
+	}
 	red := redact.New()
 
 	// The run directory is created before the first request, so evidence can be
@@ -302,7 +314,7 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 		Audit: func(r httpx.AuditRecord) error {
 			return run.LogRequest(store.RequestLogEntry{
 				Seq: r.Seq, Time: r.Time, Method: r.Method, URL: r.URL, Identity: r.Identity,
-				Cleanup: r.Cleanup, Outcome: r.Outcome, Reason: r.Reason, Status: r.Status,
+				Source: r.Source, Cleanup: r.Cleanup, Outcome: r.Outcome, Reason: r.Reason, Status: r.Status,
 				ElapsedMs: r.Elapsed.Milliseconds(),
 			})
 		},
@@ -674,38 +686,40 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 			"cross-owner work can run")
 	}
 
-	// External engines run before the assessment is assembled, because what
-	// they did or did not do changes the coverage account. They are opt-in:
-	// nothing here executes unless the operator enabled an engine.
-	engines := scanner.RunAll(ctx, []scanner.Registered{
-		{Engine: nuclei.New(), Settings: cfg.Engines.Nuclei.EngineSettings()},
-		{Engine: zap.New(), Settings: cfg.Engines.ZAP.EngineSettings()},
-		{Engine: sast.New(), Settings: cfg.Engines.SAST.EngineSettings()},
-	}, scanner.Target{
-		BaseURL:    cfg.Target.BaseURL,
-		SourceRoot: cfg.Engines.SourceRoot,
-		Profile:    cfg.Profile(),
-	}, scanner.Options{
-		// This tool's own identity credentials can never reach a scanner.
-		ForbiddenEnv: cfg.CredentialEnvNames(),
-		Redactor:     red,
-		RunID:        runID,
-		Now:          now,
-	})
-	for _, f := range engines.Failures {
-		fmt.Fprintf(stderr, "sulayi: %s\n", f)
-	}
-
 	// An operator may name a state-changing operation in the specification's
 	// spelling, which is relative to its server URL. The guard sees request
 	// URLs, so it is also given the application-absolute spelling of every
-	// operation the name matches. Registration closes when planning ends.
+	// operation the name matches. Registration closes when planning ends, and
+	// comes before the engines run: what they send through the gateway is
+	// held to the same list.
 	for _, op := range surface.Operations {
 		if op.MatchesAnyID(cfg.Assessment.StateChangingOperations) {
 			if err := guard.AddStateChangingTemplate(op.Method + " " + op.AbsolutePath()); err != nil {
 				return fail(ExitInternal, "%v", err)
 			}
 		}
+	}
+
+	// External engines run before the assessment is assembled, because what
+	// they did or did not do changes the coverage account. Each runs in a
+	// container pinned by digest, with no network of its own (ADR-0030); an
+	// installed engine the plan finds applicable runs unless disabled.
+	engineEnv, err := newEngineEnvironment(cfg)
+	if err != nil {
+		return fail(ExitInternal, "%v", err)
+	}
+	defer engineEnv.Close()
+	engineOpts := engineEnv.options(runID, newEngineTraffic(client, cfg.Assessment.MaxRequests))
+	engineOpts.Redactor = red
+	engineOpts.Now = now
+	engines := scanner.RunAll(ctx, registeredEngines(cfg), scanner.Target{
+		BaseURL:    cfg.Target.BaseURL,
+		SourceRoot: cfg.Engines.SourceRoot,
+		SpecPath:   cfg.Discovery.OpenAPIFile,
+		Profile:    cfg.Profile(),
+	}, engineOpts)
+	for _, f := range engines.Failures {
+		fmt.Fprintf(stderr, "sulayi: %s\n", f)
 	}
 
 	// A verification first establishes that the operation still answers, so
@@ -715,7 +729,17 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 		routeGone = f.routeGone(ctx, surface.Operations[0], fixtures, identities, client)
 	}
 
+	// Transport security is a property of the origin, assessed once, in every
+	// profile: a handshake changes nothing. A verification run re-runs one
+	// operation's finding and skips it.
+	var origin engine.OriginWork
+	if f == nil {
+		if o, err := scope.ParseOrigin(cfg.Target.BaseURL); err == nil {
+			origin.Coverage, origin.Findings = check.TLSConfiguration(ctx, client, o.String(), now)
+		}
+	}
 	res, err := engine.Run(ctx, engine.Options{
+		Origin:                  origin,
 		RunID:                   runID,
 		Target:                  cfg.Target.BaseURL,
 		TargetName:              cfg.Target.Name,
@@ -760,6 +784,7 @@ func runScan(ctx context.Context, cfg config.Config, creds *identity.EnvFile, ha
 			Ref: report.Ref(f.ofFinding), Verdict: verdict, Detail: detail}
 		return persistVerification(res, run, stdout, stderr)
 	}
+	base.apply(&res)
 	return persistAndSummarize(res, run, cfg.Policy, stdout, stderr)
 }
 

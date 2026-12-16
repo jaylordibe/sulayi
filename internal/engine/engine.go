@@ -52,6 +52,12 @@ type MutationGuard interface {
 	Seal()
 }
 
+// OriginWork is the ledger rows and findings of origin-level checks.
+type OriginWork struct {
+	Coverage []model.CoverageEntry
+	Findings []model.Finding
+}
+
 // Surface describes the attack surface and, critically, how much of it we can
 // see.
 //
@@ -182,6 +188,9 @@ type Options struct {
 	RoleCheck ResourceCheck
 	// Engines is what the external scanning engines contributed, including what
 	// they failed to do.
+	// Origin is work about the target's origin rather than an operation, done
+	// before planning: its ledger rows and findings join the run's.
+	Origin  OriginWork
 	Engines scanner.Collection
 	// Now supplies the clock, injected so runs are reproducible.
 	Now func() time.Time
@@ -280,6 +289,11 @@ type Result struct {
 	Ownership OwnershipSummary
 	// Engines is the external engine account.
 	Engines scanner.Collection
+	// BaselineRunID names the run findings were compared with, if any.
+	BaselineRunID string
+	// Classes accounts for every weakness class: what in Sulayi or among the
+	// registered engines can assess it, and what did in this run.
+	Classes []ClassAccount
 }
 
 // DimensionOperation is the ledger dimension for assessment work against one
@@ -702,6 +716,8 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	// has neither.
 	res.Coverage = append(res.Coverage,
 		discovery.CoverageRows(DimensionPath, opts.Surface.Discovered)...)
+	res.Coverage = append(res.Coverage, opts.Origin.Coverage...)
+	res.Findings = append(res.Findings, opts.Origin.Findings...)
 	res.Findings = append(res.Findings, opts.Engines.Findings...)
 	res.ToolFailures = append(res.ToolFailures, opts.Engines.Failures...)
 	for f := range failures {
@@ -713,6 +729,8 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	res.ClassesNotAssessed = removeEngineCovered(
 		qualifyRoleClasses(qualifyOwnershipClasses(classesNotAssessed(res.Coverage), res.Ownership), res.Coverage),
 		opts.Engines)
+	res.Classes = accountClasses(res.Coverage, opts.Engines)
+	relateFindings(res.Findings)
 	res.FinishedAt = opts.Now()
 
 	sortResult(&res)
@@ -1079,25 +1097,24 @@ func removeEngineCovered(classes []string, c scanner.Collection) []string {
 	if len(c.Covered) == 0 {
 		return classes
 	}
-	covered := map[string]bool{}
-	for _, cap := range c.Covered {
-		covered[string(cap)] = true
-	}
-	var by []string
+	// Each class names only the engines that covered it.
+	by := map[string][]string{}
 	for _, o := range c.Outcomes {
-		if o.Status == scanner.StatusCompleted {
-			by = append(by, fmt.Sprintf("%s %s (%s)", o.Engine, o.Provenance.Version,
-				o.Provenance.RuleSource))
+		if o.Status != scanner.StatusCompleted {
+			continue
+		}
+		who := fmt.Sprintf("%s %s (%s)", o.Engine, o.Provenance.Version, o.Provenance.RuleSource)
+		for _, cap := range o.Covered {
+			by[string(cap)] = append(by[string(cap)], who)
 		}
 	}
-	sort.Strings(by)
-	qualifier := " — assessed by " + strings.Join(by, "; ") +
-		", whose results are recorded as observed and are not verified by Sulayi"
 
 	out := make([]string, 0, len(classes))
 	for _, cl := range classes {
-		if covered[cl] {
-			out = append(out, cl+qualifier)
+		if engines := by[cl]; len(engines) > 0 {
+			sort.Strings(engines)
+			out = append(out, cl+" — assessed by "+strings.Join(engines, "; ")+
+				", whose results are recorded as observed and are not verified by Sulayi")
 			continue
 		}
 		out = append(out, cl)

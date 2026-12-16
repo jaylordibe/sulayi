@@ -14,16 +14,19 @@ const RequestLogFile = "requests.jsonl"
 // RequestLogEntry is one line of the request log. Every value in it has already
 // been redacted by the HTTP client.
 type RequestLogEntry struct {
-	Seq       int64     `json:"seq"`
-	Time      time.Time `json:"time"`
-	Method    string    `json:"method"`
-	URL       string    `json:"url"`
-	Identity  string    `json:"identity"`
-	Cleanup   bool      `json:"cleanup,omitempty"`
-	Outcome   string    `json:"outcome"`
-	Reason    string    `json:"reason,omitempty"`
-	Status    int       `json:"status,omitempty"`
-	ElapsedMs int64     `json:"elapsedMs,omitempty"`
+	Seq      int64     `json:"seq"`
+	Time     time.Time `json:"time"`
+	Method   string    `json:"method"`
+	URL      string    `json:"url"`
+	Identity string    `json:"identity"`
+	// Source names what asked for the request when it was not Sulayi's own
+	// work: "engine:<id>" for an external engine's request through the gateway.
+	Source    string `json:"source,omitempty"`
+	Cleanup   bool   `json:"cleanup,omitempty"`
+	Outcome   string `json:"outcome"`
+	Reason    string `json:"reason,omitempty"`
+	Status    int    `json:"status,omitempty"`
+	ElapsedMs int64  `json:"elapsedMs,omitempty"`
 }
 
 // LogRequest appends one entry to the request log, creating it owner-only on

@@ -17,13 +17,13 @@
 package scanner
 
 import (
-	"context"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/jaylordibe/sulayi/internal/container"
+	"github.com/jaylordibe/sulayi/internal/engines"
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/proc"
 )
@@ -42,9 +42,12 @@ const (
 	MaxStringBytes = 4096
 	// DefaultTimeout bounds one engine run.
 	DefaultTimeout = 10 * time.Minute
-	// DefaultVersionTimeout bounds the version probe, which must be quick.
-	DefaultVersionTimeout = 20 * time.Second
 )
+
+// GatewayProxyURL is the HTTP proxy a target-facing engine is given. Inside the
+// engine's container it is the only address that answers: the gateway that
+// relays to Sulayi's client (ADR-0030).
+const GatewayProxyURL = "http://127.0.0.1:8080"
 
 // Capability is a weakness class an engine can look for.
 //
@@ -55,7 +58,12 @@ type Capability string
 
 // Meta identifies an engine.
 type Meta struct {
-	// ID is the engine's identifier, e.g. "nuclei".
+	// ExitStatusIsError says the integration runs the engine so that it exits
+	// 0 whenever it completes, findings or not. Any other status then means
+	// the scan failed partway, and results it did produce are kept but claim
+	// no coverage.
+	ExitStatusIsError bool
+	// ID is the engine's registry identifier, e.g. "nuclei".
 	ID string
 	// Title is a human name for reports.
 	Title string
@@ -63,61 +71,14 @@ type Meta struct {
 	// with the right configuration*. Claiming one is not the same as having
 	// covered it; see Normalized.Covered.
 	Capabilities []Capability
-	// Unlocks describes, for `doctor`, what installing this engine would buy.
+	// Unlocks describes, for `doctor` and the plan, what this engine adds.
 	Unlocks string
-	// InstallHint tells an operator how to get it, without Sulayi fetching
-	// anything itself.
-	InstallHint string
-	// Offline declares that the integration opens no network connection of its
-	// own: it reads local input and nothing else. An engine that is not offline
-	// makes connections Sulayi's scope enforcement cannot see, so it is never
-	// run (see NetworkBlockedDetail). The zero value is "not offline", so an
-	// integration that forgets to say is blocked rather than trusted.
-	Offline bool
-}
-
-// NetworkBlockedDetail explains why an engine that makes its own network
-// connections was not run.
-//
-// Sulayi enforces scope where it makes requests: on the URL, on every resolved
-// address at dial time, and with no redirect following. An external engine
-// opens its own connections, so none of that applies to it, and a security tool
-// that bypasses the boundary it is meant to work within is not acceptable in any
-// profile. Until a verified mechanism constrains an engine's outbound
-// destinations to the authorized scope, such engines are blocked. This is a
-// temporary limitation of the integration, not a decision to remove it.
-func NetworkBlockedDetail(title string) string {
-	return title + " was not run: it opens its own network connections, and Sulayi cannot " +
-		"constrain their destinations to the authorized scope, so running it would bypass " +
-		"Sulayi's scope enforcement. It is blocked in every profile until a verified " +
-		"outbound-destination control exists. No result from this engine was imported, and the " +
-		"weakness classes it would have covered remain unassessed"
-}
-
-// Availability is what was learned about an engine without scanning.
-type Availability struct {
-	// Present is true when the executable was found and answered a version
-	// probe.
-	Present bool
-	// Path is the resolved executable, recorded so a report says which program
-	// ran rather than which name was on PATH.
-	Path string
-	// Version is what the tool reported about itself.
-	//
-	// It is the tool's own claim and nothing more. Sulayi cannot establish that
-	// a binary named `nuclei` is ProjectDiscovery's Nuclei, and does not
-	// pretend to: see Provenance.
-	Version string
-	// Problem explains an engine that is not usable.
-	Problem string
-	// Warnings are non-fatal observations about the installation.
-	Warnings []string
 }
 
 // Target is what an engine is pointed at.
 type Target struct {
 	// BaseURL is the authorized origin. For a runtime engine this is the only
-	// host it may contact.
+	// host it may reach, and it reaches it only through the gateway.
 	BaseURL string
 	// SourceRoot is an application checkout, for engines that read code.
 	SourceRoot string
@@ -130,23 +91,27 @@ type Target struct {
 // Provenance records what actually ran, so a result can be reproduced and so a
 // report never overstates what Sulayi knows about the tool.
 type Provenance struct {
-	// Engine, Version and ExecutablePath describe the program.
-	Engine         string
-	Version        string
-	ExecutablePath string
+	// Engine and Version name the registry entry that ran.
+	Engine  string
+	Version string
+	// Image is the digest-pinned image the engine ran from.
+	Image string
 	// Arguments is the argument vector, already redacted for display. It is
 	// recorded because "which flags ran" is the difference between a scan that
 	// covered a class and one that did not.
 	Arguments []string
-	// RuleSource describes where templates or rules came from, and whether they
-	// were pinned. Without it, a result is not reproducible: the same command
-	// against a corpus that changed overnight is a different scan.
+	// RuleSource describes where templates, rules or a database came from,
+	// and whether they were pinned. Without it, a result is not reproducible:
+	// the same command against a corpus that changed overnight is a different
+	// scan.
 	RuleSource string
-	// Verified reports whether Sulayi could establish that this executable is
-	// what it claims to be. It is false for anything a user installed, and the
-	// report says so rather than implying a provenance chain that does not
-	// exist.
-	Verified bool
+	// Pinned reports that the image ran by a digest the registry approved,
+	// that every mounted artefact and archive matched its approved checksum
+	// before this run, and that a database was verified against its registry
+	// digest when it was fetched (it is not re-hashed before each run). It says
+	// what ran is what was approved; it does not say the upstream build is
+	// benign.
+	Pinned bool
 }
 
 // Observation is one normalized external result.
@@ -161,6 +126,10 @@ type Observation struct {
 	Location string
 	// Parameter names the implicated input, when the engine says.
 	Parameter string
+	// Variant tells apart two results of one rule at one location and
+	// parameter, such as which of a Nuclei template's matchers fired. It is
+	// written by the rule's author, never by the target.
+	Variant string
 	// SourceSeverity and SourceConfidence are the engine's own values, kept
 	// verbatim and never converted.
 	SourceSeverity   string
@@ -190,14 +159,12 @@ type Normalized struct {
 
 // Invocation is what an engine asks to have run.
 //
-// EnvNames is separate from Spec.Env on purpose. An engine declares which
-// variables it needs; the runner decides what it actually gets, applying the
-// forbidden list that keeps this tool's own credentials out. Letting an engine
-// build its own environment would put that enforcement in three places and make
-// it optional in all of them.
+// The engine fills the parts of the container specification that are about
+// asking it a question — arguments, entrypoint, mounts, literal environment.
+// The runner fills the rest: the name, the digest-pinned image, the network,
+// the resource limits and the budgets. An engine cannot choose any of those.
 type Invocation struct {
-	Spec       proc.Spec
-	EnvNames   []string
+	Run        container.RunSpec
 	Provenance Provenance
 }
 
@@ -205,29 +172,29 @@ type Invocation struct {
 type Workspace struct {
 	// Dir is the working directory, created empty and removed afterwards.
 	Dir string
-	// OutputPath is a path inside Dir an engine may write results to, for tools
-	// that will not write structured output to stdout.
-	OutputPath string
+	// CACert is the path, inside Dir, of the run's certificate authority for
+	// a target-facing engine, which reaches HTTPS targets through the gateway
+	// and must trust it. Empty for an engine that does not reach the target.
+	CACert string
 }
 
 // Engine is one external scanning tool.
 //
-// The interface is small on purpose. Supervision, budgets, environment
-// construction, failure accounting and provenance all belong to this package,
-// identically for every engine; what differs between Nuclei, ZAP and Semgrep is
-// only how to ask them a question and how to read the answer.
+// The interface is small on purpose. Isolation, budgets, failure accounting
+// and provenance belong to this package, identically for every engine; what
+// differs between engines is only how to ask them a question and how to read
+// the answer.
 type Engine interface {
 	// Meta identifies the engine.
 	Meta() Meta
-	// Detect resolves the executable and asks it for its version. It must not
-	// scan anything.
-	Detect(ctx context.Context, s Settings) Availability
 	// RequiredProfile is the safety profile a run needs. An engine that sends
 	// attack traffic must require more than one that reads files.
 	RequiredProfile(s Settings) model.Profile
-	// Invocation builds the argument vector and provenance for a run. It never
-	// builds a shell string.
-	Invocation(t Target, s Settings, w Workspace, a Availability) (Invocation, error)
+	// Prerequisite says what the run lacks for this engine to be useful,
+	// beyond the inputs the registry declares, or "" when nothing is missing.
+	Prerequisite(t Target, s Settings) string
+	// Invocation builds the container run. It never builds a shell string.
+	Invocation(t Target, s Settings, r engines.Resolved, w Workspace) (Invocation, error)
 	// Normalize turns captured output into observations.
 	//
 	// It is given the settings as well as the output because what a run covered
@@ -239,28 +206,30 @@ type Engine interface {
 // Settings is an engine's operator configuration.
 //
 // It is deliberately not a generic command specification. There is no
-// `command`, no `args` and no `env` an operator can set freely: that would make
+// `command`, no `args` and no `env` an operator can set: that would make
 // Sulayi a shell runner wearing a security tool's name, and every hardening in
 // this package would become optional.
 type Settings struct {
-	// Enabled turns the engine on. Engines are off by default.
-	Enabled bool
-	// Executable is an explicit path. Empty means look the engine's own binary
-	// name up on PATH.
-	Executable string
+	// Enabled is the operator's choice: nil runs the engine when it is
+	// installed and applicable, false never runs it, and true requires it, so
+	// that its absence is a blocked row rather than a note in the plan.
+	Enabled *bool
 	// RuleSource is a template or rule directory the operator supplies.
 	RuleSource string
 	// TimeoutSeconds bounds the run. Zero uses DefaultTimeout.
 	TimeoutSeconds int
-	// PassEnv names environment variables to forward. The environment is
-	// otherwise built from nothing.
-	PassEnv []string
 	// Severity optionally narrows which severities an engine reports.
 	Severity []string
 	// Extra carries a small set of engine-specific, validated options. It is
 	// never a passthrough for arbitrary flags.
 	Extra map[string]string
 }
+
+// Required reports whether the operator turned the engine on explicitly.
+func (s Settings) Required() bool { return s.Enabled != nil && *s.Enabled }
+
+// Disabled reports whether the operator turned the engine off.
+func (s Settings) Disabled() bool { return s.Enabled != nil && !*s.Enabled }
 
 // Timeout returns the effective run timeout.
 func (s Settings) Timeout() time.Duration {
@@ -278,10 +247,15 @@ const (
 	StatusCompleted Status = "completed"
 	// StatusPartial means it produced usable but incomplete results.
 	StatusPartial Status = "partial"
-	// StatusBlocked means it produced nothing usable.
+	// StatusBlocked means it was required, or selected, and produced nothing
+	// usable.
 	StatusBlocked Status = "blocked"
-	// StatusSkipped means it was not run, because it was not enabled or the
-	// profile did not permit it.
+	// StatusUnavailable means the plan would have selected it but it is not
+	// installed, no container runtime is usable, or isolation could not be
+	// established. Nothing was asked of it.
+	StatusUnavailable Status = "unavailable"
+	// StatusSkipped means it was not selected: disabled, not applicable to the
+	// inputs, or not permitted by the profile.
 	StatusSkipped Status = "skipped"
 )
 
@@ -325,28 +299,6 @@ func sanitizeAll(in []string, max int) []string {
 	return out
 }
 
-// ProbeVersion runs an engine's own version flag in a scratch directory.
-//
-// The scratch directory is the point. The environment handed to an engine is
-// built from nothing, so it has no HOME — and a tool that cannot find its home
-// falls back to its working directory. Nuclei does exactly this: with no HOME it
-// creates a `.nuclei-config` tree wherever it was started, which for a version
-// probe is the operator's own project directory. A scan is already contained by
-// its workspace; the probe that runs before the scan was not, so an external
-// program was writing into the directory the operator ran `sulayi` from.
-//
-// The directory is removed afterwards whatever the probe did.
-func ProbeVersion(ctx context.Context, spec proc.Spec) (proc.Result, error) {
-	dir, err := os.MkdirTemp("", "sulayi-probe-")
-	if err == nil {
-		defer func() { _ = os.RemoveAll(dir) }()
-		spec.Dir = dir
-	}
-	// A probe that could not get a scratch directory still runs: failing to
-	// detect an installed engine would be a worse outcome than an untidy one.
-	return proc.Run(ctx, spec)
-}
-
 // ToFinding converts an observation into a finding in the observed state.
 //
 // The state is not a parameter. Every path into the finding model from an
@@ -374,11 +326,14 @@ func ToFinding(o Observation, p Provenance, runID string) model.Finding {
 	}
 
 	// A stable identity, so the same alert keeps it across runs and consumers
-	// can deduplicate. The location is part of it because one rule firing at
-	// two places is two findings, not one seen twice.
+	// can deduplicate. The location, parameter and variant are part of it
+	// because one rule firing at two places, on two inputs or by two matchers
+	// is two findings, not one seen twice.
 	id := p.Engine + ":" + o.RuleID
-	if o.Location != "" {
-		id += ":" + o.Location
+	for _, part := range []string{o.Location, o.Parameter, o.Variant} {
+		if part != "" {
+			id += ":" + part
+		}
 	}
 
 	return model.Finding{
@@ -397,7 +352,7 @@ func ToFinding(o Observation, p Provenance, runID string) model.Finding {
 		External: &model.ExternalSource{
 			Engine:         p.Engine,
 			EngineVersion:  p.Version,
-			ExecutablePath: p.ExecutablePath,
+			Image:          p.Image,
 			RunID:          runID,
 			RuleID:         o.RuleID,
 			RuleName:       o.RuleName,

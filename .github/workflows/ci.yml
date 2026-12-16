@@ -8,7 +8,7 @@ on:
     branches: [main]
   pull_request:
   # The engine-integration job below is opt-in, because it is the only thing
-  # here that installs third-party software.
+  # here that needs a container runtime.
   workflow_dispatch:
   schedule:
     # Weekly, so govulncheck reports newly disclosed vulnerabilities in
@@ -44,12 +44,9 @@ jobs:
       # the same deterministic CI as everything else, with no PHP, Node or
       # dependency installation anywhere in the pipeline.
       - run: go build ./adapters/...
-      # No engine is installed here, so internal/scanner's integration tests
-      # skip. That is deliberate: what they add over the fake-engine suite is
-      # confirmation that a real tool accepts our argument vector, and buying
-      # that would mean making every pull request depend on downloading Nuclei,
-      # a JVM and a Python package. Run them with `-v` after installing an
-      # engine, or through the engine-integration job below.
+      # No container runtime is used here, so the live gateway test skips.
+      # Engine integrations are covered by fake-runtime tests; the live
+      # isolation test runs in the engine-integration job below.
       # The browser tests run against the Chrome each hosted runner image
       # already has; nothing is downloaded. SULAYI_REQUIRE_BROWSER turns a
       # missing browser into a failure, so the tests that show the browser has
@@ -62,17 +59,13 @@ jobs:
           SULAYI_REQUIRE_BROWSER: "1"
 
   engine-integration:
-    # Opt-in, manual, and never a gate on a pull request. It installs Nuclei so
-    # that the integration tests in internal/scanner run against the real tool
-    # rather than skipping, which is the only way to catch a flag this code
-    # passes that the shipped binary no longer accepts.
-    #
-    # ZAP and Semgrep/opengrep are not installed here. A ZAP passive scan needs
-    # a JVM and runs for minutes, and neither has a version this repository has
-    # verified the CLI surface of; an operator runs those locally, and
-    # docs/engines/README.md says how. Nothing in this job runs against anything
-    # but a local test server.
-    name: real-engine integration (manual)
+    # Opt-in, manual, and never a gate on a pull request. Engines run only as
+    # digest-pinned containers behind Sulayi's gateway (ADR-0030); this builds
+    # the gateway image locally and runs the live isolation test against the
+    # runner's Docker: an engine in the gateway's namespace reaches the target
+    # only through Sulayi's client, and reaches nothing else. Nothing here runs
+    # against anything but a local test server.
+    name: live container isolation (manual)
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
@@ -80,55 +73,17 @@ jobs:
       - uses: actions/setup-go@41dfa10bad2bb2ae585af6ee5bb4d7d973ad74ed # v5.1.0
         with:
           go-version-file: go.mod
-      - name: install Nuclei
-        # Pinned, and built from source with the toolchain already present, so
-        # this adds no binary download to the supply chain. Sulayi
-        # itself never does this: installing an engine is the operator's act,
-        # and here CI is the operator.
-        run: go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.11.1
-
-      - name: install opengrep
-        # Pinned to the version the documentation claims was validated. The two
-        # source analysers do not share a command line, and assuming they did
-        # left this integration broken for an entire milestone — so the claim
-        # "real binary validated" has to be reproducible here.
+      - name: build the gateway image
+        run: make gateway-image
+      - name: live isolation
+        # A skip here would be a green tick for having run nothing.
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/opengrep" \
-            https://github.com/opengrep/opengrep/releases/download/v1.29.0/opengrep_manylinux_x86
-          chmod +x "$RUNNER_TEMP/opengrep"
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-
-      - name: install ZAP
-        # ZAP needs a JVM, which the runner already has. Its launcher is a shell
-        # script that finds java through JAVA_HOME and PATH; giving it neither is
-        # how ZAP went undetected for a milestone.
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/zap.zip" \
-            https://github.com/zaproxy/zaproxy/releases/download/v2.17.0/ZAP_2.17.0_Core.zip
-          unzip -q "$RUNNER_TEMP/zap.zip" -d "$RUNNER_TEMP/zap"
-          chmod +x "$RUNNER_TEMP/zap/ZAP_2.17.0/zap.sh"
-          echo "$RUNNER_TEMP/zap/ZAP_2.17.0" >> "$GITHUB_PATH"
-      - name: integration tests
-        # A skip here would be a green tick for having run nothing, which is the
-        # failure mode this job exists to prevent. Every engine that was just
-        # installed must actually be exercised.
-        #
-        # Semgrep is deliberately absent: its integration has never been executed
-        # and the documentation says so. Installing it here would turn an honest
-        # "untested" into a claim nobody has checked.
-        run: |
-          # Without pipefail the pipe would return tee's status and a failing
-          # test would report success.
           set -o pipefail
-          go test -v -count=1 -run 'FindsAPlantedMarker|ZAPIsDetected' ./internal/scanner/ \
-            | tee out.txt
-          for name in TestNucleiFindsAPlantedMarker TestSASTFindsAPlantedMarker \
-                      TestZAPIsDetectedAndInvokedIntoItsOwnHome; do
-            if grep -q "^--- SKIP: $name" out.txt; then
-              echo "::error::$name skipped although its engine was installed"
-              exit 1
-            fi
-          done
+          SULAYI_LIVE_CONTAINERS=1 SULAYI_GATEWAY_IMAGE="$(cat dist/gateway-image.id)" \
+            go test -v -count=1 -run TestLiveIsolation ./internal/gateway/ | tee out.txt
+          if grep -q "^--- SKIP: TestLiveIsolation" out.txt; then
+            echo "::error::TestLiveIsolation skipped"; exit 1
+          fi
 
   quality:
     name: format, vet, static analysis

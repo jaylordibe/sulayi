@@ -15,7 +15,7 @@ func TestEveryCheckIsCatalogued(t *testing.T) {
 		AuthRequired{}.Metadata(), CrossOwner{}.Metadata(), CrossOwner{}.WriteMetadata(),
 		CrossRole{}.Metadata(), SQLInjection{}.Metadata(), ReflectedXSS{}.Metadata(),
 		TemplateInjection{}.Metadata(), OpenRedirect{}.Metadata(), StackTrace{}.Metadata(),
-		CORSCredentialed{}.Metadata(),
+		CORSCredentialed{}.Metadata(), TLSMetadata(),
 	}
 	for _, m := range metas {
 		listed := false

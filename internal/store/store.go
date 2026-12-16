@@ -37,7 +37,7 @@ const (
 
 // FormatVersion identifies the on-disk layout. A newer major version is refused
 // rather than misread.
-const FormatVersion = "sulayi.run/v1alpha1"
+const FormatVersion = "sulayi.run/v1alpha2"
 
 // Run is one assessment's directory.
 type Run struct {

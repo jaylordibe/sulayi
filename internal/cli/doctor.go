@@ -13,11 +13,10 @@ import (
 
 	"github.com/jaylordibe/sulayi/internal/browser"
 	"github.com/jaylordibe/sulayi/internal/config"
+	"github.com/jaylordibe/sulayi/internal/container"
+	"github.com/jaylordibe/sulayi/internal/engines"
+	"github.com/jaylordibe/sulayi/internal/gateway"
 	"github.com/jaylordibe/sulayi/internal/identity"
-	"github.com/jaylordibe/sulayi/internal/scanner"
-	"github.com/jaylordibe/sulayi/internal/scanner/nuclei"
-	"github.com/jaylordibe/sulayi/internal/scanner/sast"
-	"github.com/jaylordibe/sulayi/internal/scanner/zap"
 	"github.com/jaylordibe/sulayi/internal/store"
 )
 
@@ -69,9 +68,9 @@ func newDoctorCommand(stdout, stderr io.Writer) *cobra.Command {
 				fmt.Fprintf(stdout, "  %-22s %-10s %s\n", tools[i].name, tools[i].status, tools[i].unlocks)
 			}
 
-			fmt.Fprintln(stdout, "\nNote: Sulayi never downloads or installs an engine, and this command\n"+
-				"changes nothing on this machine. An engine that is absent is reported as blocked\n"+
-				"during a scan, never as a clean result.")
+			fmt.Fprintln(stdout, "\nNote: this command changes nothing on this machine. Engines are installed only\n"+
+				"by sulayi engines install, and an engine that is absent is reported in every run,\n"+
+				"never as a clean result.")
 			return nil
 		},
 	}
@@ -180,71 +179,65 @@ func reportIdentities(stdout io.Writer, configPath, envFile string) {
 	}
 }
 
-// reportEngines says what each external engine could do on this machine.
-//
-// It resolves executables and asks them their version, which is what "usable"
-// actually means; reporting presence on PATH alone would say a binary exists
-// without saying whether it runs. It changes nothing: no download, no install,
-// no scan.
+// reportEngines says which container runtime would run engines, and each
+// engine's installation and configured state. It installs and pulls nothing.
 func reportEngines(ctx context.Context, stdout io.Writer, configPath string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	fmt.Fprintln(stdout, "\nExternal scanning engines (none are bundled; none are required)")
-
-	// Settings from the configuration when there is one, so `doctor` reports on
-	// the engines this project is actually set up to use.
-	settings := map[string]scanner.Settings{}
-	if cfg, err := loadConfigIfPresent(configPath); err == nil {
-		settings["nuclei"] = cfg.Engines.Nuclei.EngineSettings()
-		settings["zap"] = cfg.Engines.ZAP.EngineSettings()
-		settings["sast"] = cfg.Engines.SAST.EngineSettings()
+	fmt.Fprintln(stdout, "\nExternal engines (optional; containers with no network of their own)")
+	cfg, _ := loadConfigIfPresent(configPath)
+	configured := map[string]string{}
+	for _, r := range registeredEngines(cfg) {
+		state := "automatic"
+		switch {
+		case r.Settings.Required():
+			state = "required"
+		case r.Settings.Disabled():
+			state = "disabled"
+		}
+		configured[r.Engine.Meta().ID] = state
 	}
-
-	// Blocked engines are located without being run, so doctor can still say
-	// whether one is installed.
-	locators := map[string]func(scanner.Settings) (string, error){
-		"nuclei": nuclei.Locate,
-		"zap":    zap.Locate,
+	reg, err := engines.Load()
+	if err != nil {
+		fmt.Fprintf(stdout, "  registry               %v\n", err)
+		return
 	}
-	for _, e := range []scanner.Engine{nuclei.New(), zap.New(), sast.New()} {
-		meta := e.Meta()
-		enabledLabel := "disabled"
-		if settings[meta.ID].Enabled {
-			enabledLabel = "enabled"
+	home, err := engines.DefaultHome()
+	if err != nil {
+		fmt.Fprintf(stdout, "  engines directory      %v\n", err)
+		return
+	}
+	rt, err := container.Detect(ctx, cfg.Engines.Runtime)
+	if err != nil {
+		fmt.Fprintf(stdout, "  %-22s none usable: %v\n", "container runtime", err)
+		fmt.Fprintln(stdout, "  Every engine is unavailable; native checks are unaffected. Install Docker or\n"+
+			"  Podman, then run sulayi engines install all.")
+		return
+	}
+	defer rt.Close()
+	fmt.Fprintf(stdout, "  %-22s %s (%s)\n", "container runtime", rt.Describe(), rt.Platform)
+	fmt.Fprintf(stdout, "  %-22s %s\n", "engines directory", home.Dir)
+	switch present, perr := rt.ImagePresent(ctx, gateway.Image); {
+	case gateway.Image == "":
+		fmt.Fprintf(stdout, "  %-22s none in this build: target-facing engines (nuclei, zap, schemathesis) are unavailable\n", "gateway")
+	case perr != nil:
+		fmt.Fprintf(stdout, "  %-22s %s: %v\n", "gateway", gateway.Image, perr)
+	case !present:
+		fmt.Fprintf(stdout, "  %-22s %s is not present, so target-facing engines (nuclei, zap, schemathesis) are unavailable\n",
+			"gateway", gateway.Image)
+	default:
+		fmt.Fprintf(stdout, "  %-22s %s (its isolation is checked at the start of every run that uses it)\n",
+			"gateway", gateway.Image)
+	}
+	var buf strings.Builder
+	writeStatus(ctx, &buf, rt, reg, home)
+	for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
+		id := strings.Fields(line + " -")[0]
+		if state, ok := configured[id]; ok {
+			line += "  [" + state + "]"
 		}
-		// An engine that opens its own network connections is not executed here
-		// either: probing its version means running it, and some engines
-		// contact the network on start-up. It is reported as blocked, with why.
-		if !meta.Offline {
-			fmt.Fprintf(stdout, "  %-12s %-18s %-9s %s\n", meta.Title, "BLOCKED", enabledLabel, meta.Unlocks)
-			if locate := locators[meta.ID]; locate != nil {
-				if path, err := locate(settings[meta.ID]); err == nil {
-					fmt.Fprintf(stdout, "  %-12s installed at %s (not executed)\n", "", path)
-				} else {
-					fmt.Fprintf(stdout, "  %-12s not found: %v\n", "", err)
-				}
-			}
-			fmt.Fprint(stdout, wrapIndented(scanner.NetworkBlockedDetail(meta.Title), 64, "               "))
-			continue
-		}
-		avail := e.Detect(ctx, settings[meta.ID])
-		status := "not found"
-		if avail.Present {
-			status = "found " + avail.Version
-		}
-		fmt.Fprintf(stdout, "  %-12s %-18s %-9s %s\n", meta.Title, status, enabledLabel, meta.Unlocks)
-		if !avail.Present {
-			fmt.Fprintf(stdout, "  %-12s %s\n", "", meta.InstallHint)
-			if avail.Problem != "" {
-				fmt.Fprintf(stdout, "  %-12s %s\n", "", avail.Problem)
-			}
-			continue
-		}
-		fmt.Fprintf(stdout, "  %-12s at %s\n", "", avail.Path)
-		for _, w := range avail.Warnings {
-			fmt.Fprintf(stdout, "  %-12s note: %s\n", "", w)
-		}
+		fmt.Fprintln(stdout, "  "+line)
 	}
 }
 

@@ -1,13 +1,15 @@
 package nuclei
 
 import (
-	"context"
+	"archive/tar"
+	"compress/gzip"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jaylordibe/sulayi/internal/engines"
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/scanner"
 )
@@ -31,7 +33,7 @@ const realRecord = `{"template":"http/cves/2021/CVE-2021-44228.yaml",` +
 
 func normalize(t *testing.T, jsonl string) scanner.Normalized {
 	t.Helper()
-	w := scanner.Workspace{Dir: t.TempDir(), OutputPath: filepath.Join(t.TempDir(), "results.json")}
+	w := scanner.Workspace{Dir: t.TempDir()}
 	n, err := Engine{}.Normalize([]byte(jsonl), w,
 		scanner.Provenance{Engine: "nuclei", RuleSource: "test corpus"}, scanner.Settings{})
 	if err != nil {
@@ -154,15 +156,15 @@ func TestCoverageIsAlwaysQualifiedByTheCorpus(t *testing.T) {
 // The argument vector is where every hardening decision actually takes effect.
 func TestInvocationIsHardened(t *testing.T) {
 	dir := signedCorpus(t)
-	w := scanner.Workspace{Dir: t.TempDir(), OutputPath: filepath.Join(t.TempDir(), "r.json")}
+	w := scanner.Workspace{Dir: t.TempDir()}
 	inv, err := Engine{}.Invocation(
 		scanner.Target{BaseURL: "http://127.0.0.1:8080", Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true, RuleSource: dir},
-		w, scanner.Availability{Present: true, Path: "/usr/local/bin/nuclei", Version: "v3.11.1"})
+		scanner.Settings{RuleSource: dir},
+		engines.Resolved{}, w)
 	if err != nil {
 		t.Fatalf("invocation: %v", err)
 	}
-	args := strings.Join(inv.Spec.Args, " ")
+	args := strings.Join(inv.Run.Args, " ")
 
 	// Flags that default to unsafe and must be turned off explicitly.
 	for _, required := range []string{
@@ -180,40 +182,84 @@ func TestInvocationIsHardened(t *testing.T) {
 	for _, forbidden := range []string{
 		"-code", "-headless", "-allow-local-file-access", "-lfa",
 		"-follow-redirects", "-fr", "-dashboard", "-cloud-upload",
-		"-update-templates", "-proxy", "-interactsh-server",
+		"-update-templates", "-interactsh-server",
 	} {
-		for _, a := range inv.Spec.Args {
+		for _, a := range inv.Run.Args {
 			if a == forbidden {
 				t.Errorf("the invocation passes %s, which it must never do", forbidden)
 			}
 		}
 	}
 
-	// The engine needs, and gets, no environment.
-	if len(inv.EnvNames) != 0 {
-		t.Errorf("Nuclei asked for environment variables: %v", inv.EnvNames)
+	// Every request goes to the gateway, Nuclei's own included.
+	if !strings.Contains(args, "-proxy "+scanner.GatewayProxyURL) || !strings.Contains(args, "-proxy-internal") {
+		t.Errorf("the invocation does not route everything through the gateway: %s", args)
 	}
-	// Provenance is honest about what cannot be established.
-	if inv.Provenance.Verified {
-		t.Error("a user-installed binary was reported as verified")
+	// The corpus is mounted read-only and the root is read-only.
+	if !inv.Run.ReadOnlyRoot || len(inv.Run.Mounts) != 1 || !inv.Run.Mounts[0].ReadOnly {
+		t.Errorf("the container is not read-only: %+v", inv.Run)
+	}
+	for k := range inv.Run.Env {
+		if k != "HOME" {
+			t.Errorf("Nuclei was given %s", k)
+		}
 	}
 	if !strings.Contains(inv.Provenance.RuleSource, dir) {
 		t.Errorf("the template source was not recorded: %q", inv.Provenance.RuleSource)
 	}
 }
 
-// Without an explicit corpus, Nuclei fetches templates for itself. That makes a
-// scan unreproducible and the corpus an unrecorded dependency, so it is refused.
-func TestInvocationRefusesToRunWithoutAnExplicitCorpus(t *testing.T) {
+// Without an operator corpus, the registry's pinned archive is used: verified
+// and unpacked into the run's workspace, never fetched by Nuclei itself.
+func TestTheDefaultCorpusIsThePinnedArchive(t *testing.T) {
 	_, err := Engine{}.Invocation(
 		scanner.Target{BaseURL: "http://x/", Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true},
-		scanner.Workspace{}, scanner.Availability{Present: true, Path: "/bin/nuclei"})
+		scanner.Settings{}, engines.Resolved{}, scanner.Workspace{Dir: t.TempDir()})
 	if err == nil {
-		t.Fatal("Nuclei was invoked with no template directory, so it would fetch its own")
+		t.Fatal("Nuclei was invoked with no corpus at all")
 	}
-	if !strings.Contains(err.Error(), "not reproducible") {
-		t.Errorf("the refusal does not explain itself: %v", err)
+
+	archive := filepath.Join(t.TempDir(), "templates.tar.gz")
+	writeTarGz(t, archive, map[string]string{
+		"nuclei-templates-10.5.4/http/a.yaml": "id: x\n# digest: 4a0a00473045022100abcdef:1234567890abcdef\n",
+	})
+	w := scanner.Workspace{Dir: t.TempDir()}
+	inv, err := Engine{}.Invocation(
+		scanner.Target{BaseURL: "http://x/", Profile: model.ProfileStandard},
+		scanner.Settings{}, engines.Resolved{CorpusArchive: archive, CorpusVersion: "10.5.4"}, w)
+	if err != nil {
+		t.Fatalf("invocation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(w.Dir, "templates", "http", "a.yaml")); err != nil {
+		t.Errorf("the pinned corpus was not unpacked into the workspace: %v", err)
+	}
+	if !strings.Contains(inv.Provenance.RuleSource, "10.5.4") {
+		t.Errorf("the corpus version was not recorded: %q", inv.Provenance.RuleSource)
+	}
+}
+
+func writeTarGz(t *testing.T, path string, files map[string]string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	for name, body := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -255,33 +301,6 @@ func TestRequiredProfileIsStandard(t *testing.T) {
 	}
 }
 
-// An absent binary is a clear diagnosis, not a crash.
-func TestDetectReportsAnAbsentBinary(t *testing.T) {
-	a := Engine{}.Detect(context.Background(),
-		scanner.Settings{Executable: filepath.Join(t.TempDir(), "nope")})
-	if a.Present {
-		t.Fatal("a non-existent executable was reported as present")
-	}
-	if !strings.Contains(a.Problem, "cannot be read") {
-		t.Errorf("problem = %q", a.Problem)
-	}
-}
-
-func TestParseVersion(t *testing.T) {
-	tests := map[string]string{
-		"v3.11.1":                             "v3.11.1",
-		"Nuclei Engine Version: v3.11.1":      "v3.11.1",
-		"[INF] Nuclei Engine Version: v3.4.2": "v3.4.2",
-		"3.11.1":                              "3.11.1",
-		"no version here":                     "",
-	}
-	for in, want := range tests {
-		if got := parseVersion(in); got != want {
-			t.Errorf("parseVersion(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func mentions(all []string, substr string) bool {
 	for _, s := range all {
 		if strings.Contains(s, substr) {
@@ -318,8 +337,8 @@ func TestAnEntirelyUnsignedCorpusIsRefusedRatherThanSilentlySkipped(t *testing.T
 
 	_, err := Engine{}.Invocation(
 		scanner.Target{BaseURL: "http://127.0.0.1:8080", Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true, RuleSource: dir},
-		scanner.Workspace{}, scanner.Availability{Present: true, Path: "/usr/local/bin/nuclei"})
+		scanner.Settings{RuleSource: dir},
+		engines.Resolved{}, scanner.Workspace{Dir: t.TempDir()})
 	if err == nil {
 		t.Fatal("a corpus in which every template would be skipped was accepted, so the run " +
 			"would have reported no findings after checking nothing")
@@ -343,13 +362,13 @@ func TestUnsignedTemplatesRunOnlyWhenExplicitlyTrusted(t *testing.T) {
 
 	inv, err := Engine{}.Invocation(
 		scanner.Target{BaseURL: "http://127.0.0.1:8080", Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true, RuleSource: dir,
+		scanner.Settings{RuleSource: dir,
 			Extra: map[string]string{"allowUnsignedTemplates": "true"}},
-		scanner.Workspace{}, scanner.Availability{Present: true, Path: "/usr/local/bin/nuclei"})
+		engines.Resolved{}, scanner.Workspace{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("an explicitly trusted corpus was refused: %v", err)
 	}
-	for _, a := range inv.Spec.Args {
+	for _, a := range inv.Run.Args {
 		if a == "-disable-unsigned-templates" {
 			t.Fatal("signature checking stayed on, so the trusted templates would not run")
 		}
@@ -370,8 +389,8 @@ func TestAPartlySignedCorpusRecordsWhatWillNotRun(t *testing.T) {
 
 	inv, err := Engine{}.Invocation(
 		scanner.Target{BaseURL: "http://127.0.0.1:8080", Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true, RuleSource: dir},
-		scanner.Workspace{}, scanner.Availability{Present: true, Path: "/usr/local/bin/nuclei"})
+		scanner.Settings{RuleSource: dir},
+		engines.Resolved{}, scanner.Workspace{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("invocation: %v", err)
 	}
@@ -385,8 +404,8 @@ func TestAPartlySignedCorpusRecordsWhatWillNotRun(t *testing.T) {
 func TestAnEmptyCorpusIsRefused(t *testing.T) {
 	_, err := Engine{}.Invocation(
 		scanner.Target{BaseURL: "http://127.0.0.1:8080", Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true, RuleSource: t.TempDir()},
-		scanner.Workspace{}, scanner.Availability{Present: true, Path: "/usr/local/bin/nuclei"})
+		scanner.Settings{RuleSource: t.TempDir()},
+		engines.Resolved{}, scanner.Workspace{Dir: t.TempDir()})
 	if err == nil {
 		t.Fatal("an empty template directory was accepted")
 	}
@@ -397,7 +416,7 @@ func TestAnEmptyCorpusIsRefused(t *testing.T) {
 
 // A report must not credit a control the operator turned off.
 func TestTheSignatureClaimReflectsHowTheRunWasConfigured(t *testing.T) {
-	w := scanner.Workspace{Dir: t.TempDir(), OutputPath: filepath.Join(t.TempDir(), "r.json")}
+	w := scanner.Workspace{Dir: t.TempDir()}
 	p := scanner.Provenance{Engine: "nuclei", RuleSource: "test corpus"}
 
 	enforced, err := Engine{}.Normalize([]byte(realRecord), w, p, scanner.Settings{})

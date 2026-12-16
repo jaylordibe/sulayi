@@ -8,7 +8,8 @@ import (
 	"github.com/jaylordibe/sulayi/internal/model"
 )
 
-// The registry is a fixed list of known engines, and that is the point.
+// The set of engines is fixed in code and in the embedded registry
+// (internal/engines), and that is the point.
 //
 // Sulayi does not let an operator name an arbitrary command with
 // arbitrary arguments and an arbitrary environment. That would be a shell runner
@@ -38,6 +39,9 @@ type Collection struct {
 	Failures []string
 	// Limitations aggregate what the engines could not do.
 	Limitations []string
+	// Capable maps each capability to the engines registered for it, whether
+	// or not they ran, so a report can say what would have assessed a class.
+	Capable map[Capability][]string
 }
 
 // DimensionEngine is the ledger dimension for external engine work.
@@ -50,11 +54,15 @@ const DimensionEngine = "engine"
 // multiplies the load on a target somebody is running, for no benefit: nothing
 // needs the results until the assessment finishes.
 func RunAll(ctx context.Context, engines []Registered, t Target, opts Options) Collection {
-	var c Collection
+	c := Collection{Capable: map[Capability][]string{}}
 	covered := map[Capability]bool{}
+	seen := map[string]bool{}
 
 	for _, r := range engines {
 		meta := r.Engine.Meta()
+		for _, cap := range meta.Capabilities {
+			c.Capable[cap] = append(c.Capable[cap], meta.ID)
+		}
 		var out Outcome
 		if ctx.Err() != nil {
 			out = Outcome{
@@ -67,7 +75,7 @@ func RunAll(ctx context.Context, engines []Registered, t Target, opts Options) C
 		}
 		c.Outcomes = append(c.Outcomes, out)
 
-		if out.Status == StatusSkipped {
+		if out.Status == StatusSkipped || out.Status == StatusUnavailable {
 			// An engine nobody enabled produced no ledger row, because the
 			// ledger accounts for work that was planned and none was. It is not
 			// hidden: it appears in the engine account with a skipped status,
@@ -100,7 +108,13 @@ func RunAll(ctx context.Context, engines []Registered, t Target, opts Options) C
 		c.Coverage = append(c.Coverage, entry)
 
 		for _, o := range out.Observations {
-			c.Findings = append(c.Findings, ToFinding(o, out.Provenance, opts.RunID))
+			f := ToFinding(o, out.Provenance, opts.RunID)
+			// An engine that reports the same result twice reported it once.
+			if seen[f.ID] {
+				continue
+			}
+			seen[f.ID] = true
+			c.Findings = append(c.Findings, f)
 		}
 		for _, cap := range out.Covered {
 			covered[cap] = true
@@ -136,7 +150,7 @@ func (c Collection) Statement() string {
 		return "No external scanning engine was configured, so the weakness classes they cover " +
 			"were not assessed."
 	}
-	var completed, partial, blocked, skipped int
+	var completed, partial, blocked, unavailable, skipped int
 	for _, o := range c.Outcomes {
 		switch o.Status {
 		case StatusCompleted:
@@ -145,12 +159,14 @@ func (c Collection) Statement() string {
 			partial++
 		case StatusBlocked:
 			blocked++
+		case StatusUnavailable:
+			unavailable++
 		case StatusSkipped:
 			skipped++
 		}
 	}
-	s := fmt.Sprintf("%d external engine(s) completed, %d were incomplete, %d were blocked and "+
-		"%d were not enabled. ", completed, partial, blocked, skipped)
+	s := fmt.Sprintf("%d external engine(s) completed, %d were incomplete, %d were blocked, "+
+		"%d were unavailable and %d were not selected. ", completed, partial, blocked, unavailable, skipped)
 	s += "Every result an external engine reported is recorded as observed and nothing more: " +
 		"Sulayi does not promote another tool's alert on that tool's own confidence, " +
 		"and agreement between two engines is not verification either."

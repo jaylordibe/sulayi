@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
@@ -54,17 +53,9 @@ type result struct {
 // error would make a clean scan look like a broken engine, and treating a
 // broken engine as a clean scan would be worse.
 func (Engine) Normalize(
-	stdout []byte, w scanner.Workspace, p scanner.Provenance, s scanner.Settings,
+	stdout []byte, _ scanner.Workspace, p scanner.Provenance, s scanner.Settings,
 ) (scanner.Normalized, error) {
 	raw := stdout
-	// Nuclei was asked to write results to the workspace as well. If stdout was
-	// empty but the file has content, the file is authoritative: it survives a
-	// run whose stdout was interfered with.
-	if len(bytes.TrimSpace(raw)) == 0 {
-		if b, err := os.ReadFile(w.OutputPath); err == nil && len(bytes.TrimSpace(b)) > 0 {
-			raw = b
-		}
-	}
 
 	var out scanner.Normalized
 	var malformed, engineErrors int
@@ -179,6 +170,7 @@ func toObservation(r result) scanner.Observation {
 	// template author rather than by the target.
 	if r.MatcherName != "" {
 		o.Evidence = "matcher: " + r.MatcherName
+		o.Variant = r.MatcherName
 	}
 	return o
 }

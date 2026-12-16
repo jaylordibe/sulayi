@@ -16,7 +16,7 @@ const exampleConfig = `# sulayi.yaml — Sulayi assessment configuration
 #
 # Sulayi assesses applications you own or are explicitly
 # authorized to test.
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 
 target:
   # The application under assessment. Its origin is always in scope.
@@ -205,50 +205,60 @@ adapters:
 
 engines:
   # External scanning engines. Sulayi does not reimplement Nuclei's
-  # templates, ZAP's active scanner or Semgrep's dataflow analysis; it
-  # supervises them, keeps them inside your authorization boundary, records
-  # where every result came from, and is explicit about what did not run.
+  # templates, ZAP's active scanner or Trivy's vulnerability database; it runs
+  # them inside your authorization boundary, records where every result came
+  # from, and is explicit about what did not run.
   #
   # Every engine result is recorded as OBSERVED. A scanner saying "critical" is
   # that scanner's opinion of its own rule, not evidence that your application
   # is exploitable, and two scanners agreeing is not evidence either. Nothing
   # here can fail your build on its own.
   #
-  # Engines are off by default and are never installed for you. An engine that
-  # is missing, crashes or times out becomes a blocked ledger row saying what
-  # was not assessed, never a clean result.
+  # Engines run as containers pinned by digest, with no network of their own,
+  # on Docker or Podman. They are installed only when you ask:
+  #   sulayi engines list            what exists and what each one adds
+  #   sulayi engines install trivy   pull, download and verify one
+  # An installed engine runs when the assessment can use it (Trivy and Gitleaks
+  # need sourceRoot; source analysis also needs rules). enabled: false keeps
+  # one off; enabled: true requires it, so its absence is reported as blocked.
+  # An engine that is missing, crashes or times out is reported in the run,
+  # never as a clean result.
   #
-  # Nuclei and ZAP are currently BLOCKED in every profile: they open their own
-  # network connections, which Sulayi cannot constrain to the authorized scope.
-  # Enabling them records a blocked row and a reduced-coverage notice; neither
-  # is started. Only the source scanner (sast), which reads local files, runs.
+  # Nuclei, ZAP and Schemathesis reach the target only through Sulayi's own
+  # gateway, a container with no network that hands each request to Sulayi's
+  # client, so scope, the profile and the request log apply to them as to every
+  # check. Together they may use at most half of maxRequests, so the native
+  # checks keep the rest. Sulayi starts the gateway for the run and checks its
+  # isolation first; a build without a gateway image, or a machine where
+  # isolation is not shown, does not run them. They send as an anonymous visitor.
   {}
   #
   # sourceRoot: ../my-application   # for engines that read code
   #
+  # trivy:                          # dependencies and infrastructure-as-code
+  #   severity: [high, critical]
+  #
+  # gitleaks:                       # secrets in the checkout and its history
+  #   enabled: false
+  #
+  # sast:
+  #   engine: opengrep              # or semgrep
+  #   # Must be a local path. Sulayi ships no rules and will not pull them
+  #   # from a registry.
+  #   rules: ./sast-rules
+  #
   # nuclei:
-  #   enabled: true
-  #   executable: /usr/local/bin/nuclei
-  #   # Required. Templates are executable security logic, so you supply them
-  #   # and Sulayi records where from. A git checkout is pinned by
-  #   # commit. Nothing is downloaded.
+  #   # Optional. Without it, the registry's pinned template corpus is used.
   #   templates: ./nuclei-templates
   #   rateLimit: 50
   #
   # zap:
-  #   enabled: true
-  #   executable: /opt/zap/zap.sh
-  #   # "active" runs the active scanner, which sends attack payloads, and needs
-  #   # profile: aggressive. "passive" (default) is meant to spider and observe,
-  #   # but its passivity is unverified, so it is gated the same way.
+  #   # "active" runs the active scanner, which sends attack payloads, and
+  #   # needs profile: aggressive.
   #   mode: passive
   #
-  # sast:
-  #   enabled: true
-  #   executable: /usr/local/bin/opengrep
-  #   # Required, and must be a local path. Sulayi ships no rules and
-  #   # will not pull them from a registry.
-  #   rules: ./sast-rules
+  # schemathesis:                   # needs discovery.openAPIFile
+  #   enabled: false
 
 discovery:
   # Sulayi derives expectations from the application's own

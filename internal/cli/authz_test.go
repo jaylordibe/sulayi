@@ -256,7 +256,7 @@ func runAuthz(t *testing.T, app *notesApp, extra string) (map[string]any, string
 	t.Chdir(dir)
 	t.Setenv("AUTHZ_ADMIN_TOKEN", authzAdminToken)
 	t.Setenv("AUTHZ_USER_TOKEN", authzUserToken)
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 		"discovery:\n  probeWellKnownPaths: false\n  crawl: {enabled: false}\n" + extra +
 		"identities:\n" + authzIdentities()
 	files := map[string]string{"sulayi.yaml": cfg, "openapi.json": authzSpec}

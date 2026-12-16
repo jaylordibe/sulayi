@@ -10,7 +10,7 @@
 # The accounts are Juice Shop's seeded ones (data/static/users.yml). The
 # administrators' own user and sign-in lists are declared admin-only: the
 # application's administration page reads them.
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://127.0.0.1:3000
 identities:

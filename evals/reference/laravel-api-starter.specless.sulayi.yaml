@@ -7,7 +7,7 @@
 #
 # The public routes are the starter's own unauthenticated routes
 # (routes/api.php); everything else under /api requires a signed-in user.
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://127.0.0.1:8000
 discovery:

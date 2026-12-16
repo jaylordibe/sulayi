@@ -124,7 +124,7 @@ func TestNoSpecificationAndNoOtherSourceAborts(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	t.Chdir(dir)
-	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte("apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: "+
+	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte("apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: "+
 		srv.URL+"\ndiscovery:\n  crawl:\n    enabled: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -214,9 +214,16 @@ func TestScanProducesReportAndLedger(t *testing.T) {
 		t.Error("report has no schemaVersion")
 	}
 	// One row per operation for each of the seven operation checks: every
-	// check accounts for every operation, run or not.
-	if rows, _ := doc["coverage"].([]any); len(rows) != 2*7 {
-		t.Errorf("coverage rows = %d, want %d", len(rows), 2*7)
+	// check accounts for every operation, run or not; and one for the origin's
+	// transport security, untested on a plain-http target.
+	if rows, _ := doc["coverage"].([]any); len(rows) != 2*7+1 {
+		t.Errorf("coverage rows = %d, want %d", len(rows), 2*7+1)
+	}
+	for _, row := range doc["coverage"].([]any) {
+		if m := row.(map[string]any); m["checkId"] == "tls-configuration" &&
+			(m["dimension"] != "origin" || m["disposition"] != "untested") {
+			t.Errorf("the TLS row on a plain-http target: %v", m)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(matches[0]), "report.sarif")); err != nil {
 		t.Errorf("SARIF not written: %v", err)
@@ -288,7 +295,7 @@ func TestInitWritesConfigAndRefusesOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sulayi.yaml not written: %v", err)
 	}
-	if !strings.Contains(string(data), "apiVersion: sulayi/v1alpha1") {
+	if !strings.Contains(string(data), "apiVersion: sulayi/v1alpha2") {
 		t.Error("generated config has no apiVersion")
 	}
 	// Only assert the mode where the platform enforces one; see
@@ -333,16 +340,14 @@ func TestDoctorReportsMissingEnginesWithoutFailing(t *testing.T) {
 		t.Fatalf("doctor exit = %d", code)
 	}
 	for _, want := range []string{
-		"ZAP", "Nuclei", "Semgrep/opengrep", "Hadrian", "none are bundled",
-		// An absent engine must say what it would unlock and how to get it,
-		// because "not found" alone tells an operator nothing about what they
-		// are missing.
-		"not found", "Install opengrep",
-		// A network engine is reported as blocked, with why, and is not executed.
-		"BLOCKED", "cannot constrain their destinations",
+		"Hadrian", "none are bundled",
+		// No runtime: every engine is unavailable, native checks are not,
+		// and the operator is told how to get engines.
+		"container runtime", "none usable", "native checks are unaffected",
+		"sulayi engines install all",
 		// And doctor must state that it changes nothing: it is a diagnostic,
-		// and a security tool that installs software is a supply chain.
-		"never downloads or installs an engine",
+		// and installing is a separate, explicit command.
+		"this command changes nothing on this machine",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("doctor output missing %q", want)
@@ -453,7 +458,7 @@ func TestDoctorReportsIdentitiesWithoutValues(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(
-		"apiVersion: sulayi/v1alpha1\n"+
+		"apiVersion: sulayi/v1alpha2\n"+
 			"target:\n  baseURL: http://localhost:3000\n"+
 			"identities:\n"+
 			"  - id: admin\n"+
@@ -467,6 +472,7 @@ func TestDoctorReportsIdentitiesWithoutValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SULAYI_DOCTOR_TOKEN", secret)
+	t.Setenv("PATH", t.TempDir()) // no container runtime: tests use no Docker
 
 	code, out, _ := run(t, "doctor")
 	if code != ExitOK {
@@ -490,6 +496,7 @@ func TestDoctorReportsIdentitiesWithoutValues(t *testing.T) {
 // rather than inventing a section.
 func TestDoctorWithoutConfigReportsNoIdentities(t *testing.T) {
 	t.Chdir(t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // no container runtime: tests use no Docker
 	code, out, _ := run(t, "doctor")
 	if code != ExitOK {
 		t.Fatalf("doctor exit = %d", code)
@@ -518,7 +525,7 @@ func TestScanWarnsAboutAnUnresolvableCredential(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(
-		"apiVersion: sulayi/v1alpha1\n"+
+		"apiVersion: sulayi/v1alpha2\n"+
 			"target:\n  baseURL: "+srv.URL+"\n"+
 			"scope:\n  allowPrivateAddresses: true\n"+
 			"identities:\n"+
@@ -577,14 +584,11 @@ func TestScanWarnsAboutAnUnresolvableCredential(t *testing.T) {
 	}
 }
 
-// A network engine the operator enabled is refused, and the terminal says that
-// coverage was reduced and why, rather than printing a run that reads clean.
-// The configured executable is a script that records being started; it must
-// never be.
-func TestEnabledNetworkEngineIsBlockedAndTheTerminalSaysCoverageWasReduced(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the tripwire executable is a POSIX shell script")
-	}
+// A target-facing engine the operator requires is refused while there is no
+// gateway to route it through, and the terminal says that coverage was reduced
+// and why, rather than printing a run that reads clean. It is refused before
+// any container runtime is contacted.
+func TestRequiredNetworkEngineIsBlockedAndTheTerminalSaysCoverageWasReduced(t *testing.T) {
 	spec := `{"openapi":"3.0.3","info":{"title":"t","version":"1"},
 	  "paths":{"/api/open":{"get":{"security":[]}}}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -599,28 +603,22 @@ func TestEnabledNetworkEngineIsBlockedAndTheTerminalSaysCoverageWasReduced(t *te
 
 	dir := t.TempDir()
 	t.Chdir(dir)
-	marker := filepath.Join(dir, "nuclei-started")
-	bin := filepath.Join(dir, "nuclei")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch '"+marker+"'\necho v9.9.9\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	templates := filepath.Join(dir, "templates")
-	if err := os.Mkdir(templates, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
-		"engines:\n  nuclei:\n    enabled: true\n    executable: " + bin + "\n    templates: " + templates + "\n"
+	// No container runtime can be found, so contacting one would show up as a
+	// different reason.
+	t.Setenv("PATH", t.TempDir())
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
+		"engines:\n  nuclei:\n    enabled: true\n"
 	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	_, out, _ := run(t, "attack")
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("the Nuclei executable was started")
-	}
+	_, out, errOut := run(t, "attack")
 	flat := strings.Join(strings.Fields(out), " ")
-	if !strings.Contains(flat, "COVERAGE REDUCED") || !strings.Contains(flat, "cannot constrain") {
-		t.Errorf("the terminal does not say coverage was reduced by the scope block:\n%s", out)
+	if !strings.Contains(flat, "COVERAGE REDUCED") || !strings.Contains(flat, "gateway") {
+		t.Errorf("the terminal does not say coverage was reduced by the missing gateway:\n%s\n%s", out, errOut)
+	}
+	if strings.Contains(flat, "container runtime") {
+		t.Errorf("a container runtime was looked for although nothing could be started:\n%s", out)
 	}
 }
 
@@ -644,7 +642,7 @@ func TestRequestBudgetStopsTheRunAndSaysSo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "openapi.json"), []byte(spec), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 		"assessment:\n  maxRequests: 1\ndiscovery:\n  probeWellKnownPaths: false\n"
 	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -726,7 +724,7 @@ func TestRequestLogRecordsEveryRequestAndNoCredential(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "openapi.json"), []byte(spec), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 		"discovery:\n  probeWellKnownPaths: false\n" +
 		"identities:\n  - id: alice\n    authentication:\n      type: bearer\n" +
 		"      credential:\n        env: SULAYI_LOG_TOKEN\n" +
@@ -806,7 +804,7 @@ func aggressiveTarget(t *testing.T) (*httptest.Server, *atomic.Int64) {
 
 func writeAggressiveConfig(t *testing.T, dir, baseURL string, disposable bool, extra string) {
 	t.Helper()
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + baseURL + "\n"
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + baseURL + "\n"
 	if disposable {
 		cfg += "  disposable: true\n"
 	}
@@ -978,7 +976,7 @@ func TestARunStopsWhenTheTargetIsFailing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "openapi.json"), []byte(spec), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 		"discovery:\n  probeWellKnownPaths: false\n  crawl: {enabled: false}\n"
 	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -1019,30 +1017,26 @@ func TestAggressiveProfileRunsOnceConfirmed(t *testing.T) {
 	}
 }
 
-// doctor says whether a blocked engine is installed, and finds out without
-// running it.
-func TestDoctorLocatesBlockedEnginesWithoutRunningThem(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the tripwire executable is a POSIX shell script")
-	}
+// The host-binary settings ADR-0030 removed are refused with a migration
+// message, never silently ignored: an operator who pointed Sulayi at a binary
+// must learn that it is no longer what runs.
+func TestRemovedEngineSettingsAreRefusedWithAMigrationMessage(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	marker := filepath.Join(dir, "started")
-	bin := filepath.Join(dir, "nuclei")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntouch '"+marker+"'\necho v9.9.9\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: http://127.0.0.1:1\n" +
-		"engines:\n  nuclei:\n    enabled: true\n    executable: " + bin + "\n    templates: " + dir + "\n"
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: http://127.0.0.1:1\n" +
+		"engines:\n  sast:\n    executable: /usr/local/bin/semgrep\n    passEnv: [HOME]\n"
 	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, out, _ := run(t, "doctor")
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("doctor executed a blocked engine")
+	code, _, errOut := run(t, "attack")
+	if code != ExitUsage {
+		t.Fatalf("exit = %d, want usage", code)
 	}
-	if !strings.Contains(out, "installed at "+bin+" (not executed)") {
-		t.Errorf("doctor does not say where the blocked engine is installed:\n%s", out)
+	for _, want := range []string{"engines.sast.executable is no longer supported",
+		"sulayi engines install opengrep", "engines.sast.passEnv is no longer supported"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("the refusal does not say %q:\n%s", want, errOut)
+		}
 	}
 }
 
@@ -1098,7 +1092,7 @@ func TestLoginThroughEnvFileLeavesNoSecretAnywhere(t *testing.T) {
 		"openapi.json": spec,
 		".env.sulayi.local": "ALICE_EMAIL=" + email + "\nALICE_PASSWORD=\"" + password + "\"\n" +
 			"DB_PASSWORD=" + unrelated + "\n",
-		"sulayi.yaml": "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+		"sulayi.yaml": "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 			"discovery:\n  probeWellKnownPaths: false\n" +
 			"identities:\n  - id: alice\n    role: member\n    authentication:\n      type: login\n" +
 			"      login:\n        path: /api/auth/login\n        body:\n" +
@@ -1267,7 +1261,7 @@ func runSpecLess(t *testing.T, access string) (*specLessApp, map[string]any, str
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("SULAYI_SPECLESS_TOKEN", token)
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 		"discovery:\n  probeWellKnownPaths: false\n" + access +
 		"identities:\n  - id: alice\n    authentication:\n      type: bearer\n" +
 		"      credential: {env: SULAYI_SPECLESS_TOKEN}\n    liveness: {method: GET, path: /api/me}\n"
@@ -1358,7 +1352,7 @@ func TestHARIsDiscoveryOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "app.har"), []byte(har), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 		"discovery:\n  probeWellKnownPaths: false\n  crawl: {enabled: false}\n" +
 		"access:\n  protected: [\"/api/**\"]\n"
 	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(cfg), 0o600); err != nil {
@@ -1425,7 +1419,7 @@ func TestAdapterAloneIsASurface(t *testing.T) {
 
 	dir := t.TempDir()
 	t.Chdir(dir)
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 		"discovery:\n  probeWellKnownPaths: false\n  crawl: {enabled: false}\n" +
 		"adapters:\n  sourceRoot: " + root + "\n  use:\n    - name: laravel\n      path: " + bin + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(cfg), 0o600); err != nil {
@@ -1509,7 +1503,7 @@ func TestALargeSpecificationAtAWellKnownPathIsReadWhole(t *testing.T) {
 			defer srv.Close()
 			dir := t.TempDir()
 			t.Chdir(dir)
-			cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+			cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 				"scope:\n  allowPrivateAddresses: true\n" +
 				"discovery:\n  crawl: {enabled: false}\n" +
 				"access:\n  protected: [\"/api/**\"]\n"
@@ -1566,7 +1560,7 @@ func TestSinglePageFallbackAtAWellKnownPathIsAnAbsence(t *testing.T) {
 			dir := t.TempDir()
 			t.Chdir(dir)
 			har := `{"log":{"entries":[{"request":{"method":"GET","url":"` + srv.URL + `/api/items"}}]}}`
-			cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+			cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 				"scope:\n  allowPrivateAddresses: true\n" +
 				"discovery:\n  crawl: {enabled: false}\n" +
 				"access:\n  protected: [\"/api/**\"]\n"

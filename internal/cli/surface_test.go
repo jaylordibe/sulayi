@@ -149,7 +149,7 @@ func TestMalformedGuessedDocumentWithNoOtherSourceAborts(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	t.Chdir(dir)
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\ndiscovery:\n  crawl: {enabled: false}\n"
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\ndiscovery:\n  crawl: {enabled: false}\n"
 	if err := os.WriteFile("sulayi.yaml", []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}

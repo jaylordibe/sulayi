@@ -1,6 +1,7 @@
 # ADR-0015: One engine boundary, and an external alert is only ever an observation
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by [ADR-0030](0030-engines-in-containers-behind-sulayis-client.md)
+  (operator-installed host binaries, and "no engine is ever installed")
 - **Date:** 2026-09-06
 - **Refines:** [ADR-0005](0005-external-engines-are-subprocesses.md), whose decision this implements
 

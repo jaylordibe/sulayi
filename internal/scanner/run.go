@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jaylordibe/sulayi/internal/container"
+	"github.com/jaylordibe/sulayi/internal/engines"
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/proc"
 	"github.com/jaylordibe/sulayi/internal/redact"
@@ -27,15 +29,54 @@ import (
 
 // Options configures a run.
 type Options struct {
-	// ForbiddenEnv names variables that must never reach an engine whatever the
-	// operator asks for: this tool's own identity credentials.
-	ForbiddenEnv []string
+	// Runtime returns the container runtime, or why there is none. It is
+	// called only for an engine that passed every other check, so a run with
+	// nothing to start never contacts Docker or Podman. Nil means none.
+	Runtime func(context.Context) (Containers, error)
+	// Resolve finds the installed, verified version of an engine. It pulls
+	// and downloads nothing.
+	Resolve func(ctx context.Context, id string) (engines.Resolved, error)
+	// Registry describes every engine Sulayi knows.
+	Registry engines.Registry
+	// Gateway returns the run's gateway, starting it on first use, or why
+	// there is none. It is called only for a target-facing engine that passed
+	// every other check and is installed, with the engine's id, so that what
+	// the engine sends is attributed to it in the request log. Nil means there
+	// is none.
+	Gateway func(ctx context.Context, engine string) (Gateway, error)
+	// NoGateway, when set, says why no gateway can exist in this run at all,
+	// such as a build without a gateway image. It is checked before anything
+	// is started.
+	NoGateway string
 	// Redactor sanitizes imported evidence before it is persisted.
 	Redactor *redact.Redactor
 	// RunID identifies the assessment.
 	RunID string
 	// Now supplies the clock, injected so runs are reproducible.
 	Now func() time.Time
+}
+
+// Gateway is a running gateway a target-facing engine joins.
+type Gateway struct {
+	// Name is the gateway container's name.
+	Name string
+	// CACert is the PEM certificate of the run's authority, which signs the
+	// certificates the gateway presents for HTTPS targets.
+	CACert []byte
+	// Exhausted reports that a request an engine asked for was not sent
+	// because the engines' share of the request budget, or the whole budget,
+	// was spent. Nil means it never is.
+	Exhausted func() bool
+}
+
+// CACertFile is the name, in an engine's working directory, of the run's
+// certificate authority for a target-facing engine to trust.
+const CACertFile = "sulayi-gateway-ca.pem"
+
+// Containers runs one container to completion. *container.Runtime satisfies
+// it; tests substitute a fake.
+type Containers interface {
+	Run(ctx context.Context, s container.RunSpec) (proc.Result, error)
 }
 
 // Run executes one engine end to end.
@@ -62,41 +103,105 @@ func Run(ctx context.Context, e Engine, t Target, s Settings, opts Options) Outc
 			"and the weakness classes it would have covered remain unassessed"
 		return finish(out)
 	}
+	// notSelected is an engine the plan did not choose. An engine the operator
+	// required is blocked instead, so its absence is in the ledger.
+	notSelected := func(status Status, cause model.BlockedCause, format string, args ...any) Outcome {
+		if s.Required() {
+			return blocked(cause, format, args...)
+		}
+		out.Status = status
+		out.Cause = cause
+		out.Detail = fmt.Sprintf(format, args...)
+		return finish(out)
+	}
 
-	if !s.Enabled {
+	if s.Disabled() {
 		out.Status = StatusSkipped
-		out.Detail = meta.Title + " is not enabled"
+		out.Detail = meta.Title + " is disabled by configuration"
 		return finish(out)
 	}
-
-	// Scope, before anything else. An engine whose network traffic Sulayi
-	// cannot constrain is not probed, not given a workspace and not started,
-	// whatever the profile.
-	if !meta.Offline {
-		out.Status = StatusBlocked
-		out.Cause = model.CauseSafetyPolicy
-		out.Detail = NetworkBlockedDetail(meta.Title)
-		return finish(out)
+	entry, ok := opts.Registry.Engine(meta.ID)
+	if !ok {
+		return blocked(model.CauseEngineUnavailable, "%s is not in the engine registry", meta.Title)
 	}
 
-	// Availability, before anything is attempted.
-	avail := e.Detect(ctx, s)
-	out.Limitations = append(out.Limitations, avail.Warnings...)
-	if !avail.Present {
-		return blocked(model.CauseEngineUnavailable,
-			"%s is not available: %s. %s", meta.Title, avail.Problem, meta.InstallHint)
+	// Inputs, then the engine's own prerequisites: an engine with nothing to
+	// read is not applicable, which is not a failure.
+	for _, in := range entry.Inputs {
+		switch {
+		case in == "source" && t.SourceRoot == "":
+			return notSelected(StatusSkipped, model.CauseEnvironmentMismatch,
+				"%s needs an application checkout (engines.sourceRoot) and none is configured", meta.Title)
+		case in == "spec" && t.SpecPath == "":
+			return notSelected(StatusSkipped, model.CauseEnvironmentMismatch,
+				"%s needs an OpenAPI document on disk and the run has none", meta.Title)
+		case in == "target" && t.BaseURL == "":
+			return notSelected(StatusSkipped, model.CauseEnvironmentMismatch, "%s needs a target", meta.Title)
+		}
+	}
+	if why := e.Prerequisite(t, s); why != "" {
+		return notSelected(StatusSkipped, model.CauseEnvironmentMismatch, "%s", why)
 	}
 
 	// Safety profile. An engine that sends attack traffic must not run because
-	// somebody enabled it under a reconnaissance profile.
+	// it happens to be installed under a reconnaissance profile.
 	required := e.RequiredProfile(s)
 	if allowed, cause := model.GateProfile(t.Profile, required); !allowed {
-		out.Status = StatusBlocked
-		out.Cause = cause
-		out.Detail = fmt.Sprintf("%s as configured requires the %s profile and the effective "+
-			"profile is %s, so it was not run. The weakness classes it would have covered remain "+
-			"unassessed", meta.Title, required, t.Profile)
-		return finish(out)
+		return notSelected(StatusSkipped, cause, "%s as configured requires the %s profile and the "+
+			"effective profile is %s, so it was not run", meta.Title, required, t.Profile)
+	}
+
+	// Isolation. A target-facing engine runs only inside a gateway's
+	// network namespace; without one it is not started at all.
+	noGateway := func(why any) Outcome {
+		return notSelected(StatusUnavailable, model.CauseSafetyPolicy,
+			"%s was not run: it reaches the target, and it may do so only through Sulayi's "+
+				"gateway, which is not available (%v)", meta.Title, why)
+	}
+	if entry.Network == engines.NetworkGateway {
+		switch {
+		case opts.NoGateway != "":
+			return noGateway(opts.NoGateway)
+		case opts.Gateway == nil:
+			return noGateway("no gateway was configured")
+		}
+	}
+	var runtime Containers
+	if opts.Runtime != nil {
+		var rtErr error
+		if runtime, rtErr = opts.Runtime(ctx); rtErr != nil {
+			return notSelected(StatusUnavailable, model.CauseEngineUnavailable,
+				"%s was not run: no usable container runtime (%v)", meta.Title, rtErr)
+		}
+	}
+	if runtime == nil {
+		return notSelected(StatusUnavailable, model.CauseEngineUnavailable,
+			"%s was not run: no container runtime was configured", meta.Title)
+	}
+
+	if opts.Resolve == nil {
+		return blocked(model.CauseEngineUnavailable, "%s could not be resolved", meta.Title)
+	}
+	resolved, err := opts.Resolve(ctx, meta.ID)
+	if err != nil {
+		if errors.Is(err, engines.ErrNotInstalled) {
+			return notSelected(StatusUnavailable, model.CauseEngineUnavailable, "%s was not run: %v", meta.Title, err)
+		}
+		return blocked(model.CauseEngineUnavailable, "%s could not be verified: %v", meta.Title, err)
+	}
+
+	// The gateway is started only for an engine that will run: starting it
+	// runs a container and the isolation probe.
+	var gw Gateway
+	if entry.Network == engines.NetworkGateway {
+		var gwErr error
+		gw, gwErr = opts.Gateway(ctx, meta.ID)
+		if gwErr == nil && gw.Name == "" {
+			gwErr = errors.New("the gateway has no name")
+		}
+		if gwErr != nil {
+			return noGateway(gwErr)
+		}
 	}
 
 	work, cleanup, err := newWorkspace(meta.ID)
@@ -108,31 +213,58 @@ func Run(ctx context.Context, e Engine, t Target, s Settings, opts Options) Outc
 	// can leave a temporary directory behind.
 	defer cleanup()
 
-	inv, err := e.Invocation(t, s, work, avail)
+	if gw.Name != "" {
+		work.CACert = filepath.Join(work.Dir, CACertFile)
+		if err := os.WriteFile(work.CACert, gw.CACert, 0o644); err != nil {
+			return blocked(model.CauseEngineUnavailable, "%s could not be given the gateway's certificate: %v",
+				meta.Title, err)
+		}
+	}
+	inv, err := e.Invocation(t, s, resolved, work)
 	if err != nil {
 		return blocked(model.CauseEngineUnavailable, "%s could not be invoked: %v", meta.Title, err)
 	}
-	spec := inv.Spec
-	// The environment is built here, not by the engine. An engine names what it
-	// needs; this is where the operator's additions are applied and where this
-	// tool's own credentials are refused however anyone asks.
-	spec.Env = proc.MinimalEnv(append(append([]string{}, inv.EnvNames...), s.PassEnv...),
-		opts.ForbiddenEnv)
+	spec := inv.Run
+	// What the engine may not choose.
+	spec.Name = ContainerName(opts.RunID, meta.ID)
+	spec.Image = resolved.Ref
+	spec.JoinNetworkOf = ""
+	if entry.Network == engines.NetworkGateway {
+		spec.JoinNetworkOf = gw.Name
+	}
+	spec.Memory = entry.Resources.Memory
+	spec.CPUs = entry.Resources.CPUs
+	spec.PIDs = entry.Resources.PIDs
 	spec.Timeout = s.Timeout()
 	spec.MaxStdout = MaxStdout
 	spec.MaxStderr = MaxStderr
-	spec.Dir = work.Dir
+	if spec.User == "" && writable(spec.Mounts) {
+		if u, ok := runtime.(interface{ HostUser() string }); ok {
+			spec.User = u.HostUser()
+		}
+	}
+
 	prov := inv.Provenance
+	prov.Engine = meta.ID
+	prov.Version = resolved.Version.Version
+	prov.Image = resolved.Ref
+	prov.Pinned = true
 	prov.Arguments = redactArgs(spec.Args, opts.Redactor)
+	if prov.RuleSource == "" {
+		prov.RuleSource = resolved.Provenance()
+	}
 	out.Provenance = prov
 
-	res, runErr := proc.Run(ctx, spec)
-	out.Stderr = res.Stderr
+	res, runErr := runtime.Run(ctx, spec)
+	out.Stderr = proc.Sanitize(res.Stderr, MaxStringBytes)
+	if out.Stderr != "" && opts.Redactor != nil {
+		out.Stderr = opts.Redactor.String(out.Stderr)
+	}
 
 	switch {
 	case res.TimedOut:
 		return blocked(model.CauseBudgetExceeded,
-			"%s exceeded its %s time budget and was stopped, along with any process it started",
+			"%s exceeded its %s time budget and was stopped, and its container removed",
 			meta.Title, s.Timeout())
 	case res.Cancelled:
 		return blocked(model.CauseCancelled, "%s was cancelled before it finished", meta.Title)
@@ -155,6 +287,8 @@ func Run(ctx context.Context, e Engine, t Target, s Settings, opts Options) Outc
 		var parseExit *proc.ExitError
 		if errors.As(runErr, &parseExit) {
 			detail += fmt.Sprintf(" (it exited with status %d)", parseExit.Code)
+		} else if runErr != nil {
+			detail += fmt.Sprintf(" (%v)", runErr)
 		}
 		return blocked(model.CauseEngineUnavailable, "%s", detail)
 	}
@@ -172,6 +306,29 @@ func Run(ctx context.Context, e Engine, t Target, s Settings, opts Options) Outc
 		return blocked(model.CauseEngineUnavailable,
 			"%s exited with status %d and produced no results, so it did not complete a scan",
 			meta.Title, exitErr.Code)
+	}
+	if exitErr != nil && meta.ExitStatusIsError {
+		norm.Partial = true
+		norm.Limitations = append(norm.Limitations, fmt.Sprintf(
+			"%s exited with status %d, which this integration only sees when a scan fails partway; "+
+				"what it reported was kept, and nothing it would have covered is counted as assessed",
+			meta.Title, exitErr.Code))
+	}
+	if runErr != nil && exitErr == nil {
+		// The client failed for a reason other than the engine's exit status:
+		// the container could not be started or removed.
+		return blocked(model.CauseEngineUnavailable, "%s could not be run: %v", meta.Title, runErr)
+	}
+
+	// An engine whose requests stopped being sent part way did not complete
+	// its scan, whatever it reports: it saw refusals where the target would
+	// have answered.
+	if gw.Exhausted != nil && gw.Exhausted() {
+		norm.Partial = true
+		norm.Limitations = append(norm.Limitations, fmt.Sprintf(
+			"%s's requests stopped being sent part way, because the share of the request budget "+
+				"external engines may use was spent; it saw refusals where the target would have "+
+				"answered, so nothing it would have covered is counted as assessed", meta.Title))
 	}
 
 	if len(norm.Observations) > MaxObservations {
@@ -204,6 +361,34 @@ func Run(ctx context.Context, e Engine, t Target, s Settings, opts Options) Outc
 	return finish(out)
 }
 
+// ContainerName names a run's container so it can be removed whatever happens,
+// and so two concurrent assessments never collide.
+func ContainerName(runID, engine string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(runID) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	id := b.String()
+	if len(id) > 40 {
+		id = id[len(id)-40:]
+	}
+	if id == "" {
+		id = "run"
+	}
+	return "sulayi-" + id + "-" + engine
+}
+
+func writable(ms []container.Mount) bool {
+	for _, m := range ms {
+		if !m.ReadOnly {
+			return true
+		}
+	}
+	return false
+}
+
 // newWorkspace creates a private temporary directory for one run.
 func newWorkspace(id string) (Workspace, func(), error) {
 	dir, err := os.MkdirTemp("", "sulayi-engine-"+id+"-")
@@ -216,8 +401,12 @@ func newWorkspace(id string) (Workspace, func(), error) {
 		_ = os.RemoveAll(dir)
 		return Workspace{}, func() {}, err
 	}
-	w := Workspace{Dir: dir, OutputPath: filepath.Join(dir, "results.json")}
-	return w, func() { _ = os.RemoveAll(dir) }, nil
+	// Resolve symbolic links (macOS's temporary directory is one), because the
+	// container runtime refuses a mount source that is a link.
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	return Workspace{Dir: dir}, func() { _ = os.RemoveAll(dir) }, nil
 }
 
 // sanitizeObservations bounds and redacts everything an engine reported.
@@ -235,6 +424,7 @@ func sanitizeObservations(in []Observation, red *redact.Redactor) []Observation 
 			RuleName:         sanitize(o.RuleName),
 			Location:         sanitize(o.Location),
 			Parameter:        sanitize(o.Parameter),
+			Variant:          sanitize(o.Variant),
 			SourceSeverity:   sanitize(o.SourceSeverity),
 			SourceConfidence: sanitize(o.SourceConfidence),
 			Detail:           sanitize(o.Detail),
@@ -242,10 +432,17 @@ func sanitizeObservations(in []Observation, red *redact.Redactor) []Observation 
 			References:       sanitizeAll(o.References, 32),
 		}
 		if red != nil {
-			clean.Location = red.URL(clean.Location)
+			// A runtime engine reports a URL; a source engine a file and line,
+			// which URL handling would escape into something else.
+			if l := strings.ToLower(clean.Location); strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://") {
+				clean.Location = red.URL(clean.Location)
+			} else {
+				clean.Location = red.String(clean.Location)
+			}
 			clean.Detail = red.String(clean.Detail)
 			clean.Evidence = red.String(clean.Evidence)
 			clean.RuleName = red.String(clean.RuleName)
+			clean.Variant = red.String(clean.Variant)
 		}
 		if clean.RuleID == "" {
 			// A result with nothing to identify it cannot be triaged, reported

@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/goccy/go-yaml"
+
+	"github.com/jaylordibe/sulayi/internal/engines"
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/scanner"
 )
@@ -25,8 +28,8 @@ const sample = `{"@version":"2.15.0","site":[{"@name":"http://127.0.0.1:8080",
 func normalize(t *testing.T, body string, s scanner.Settings) scanner.Normalized {
 	t.Helper()
 	dir := t.TempDir()
-	w := scanner.Workspace{Dir: dir, OutputPath: filepath.Join(dir, "report.json")}
-	if err := os.WriteFile(w.OutputPath, []byte(body), 0o600); err != nil {
+	w := scanner.Workspace{Dir: dir}
+	if err := os.WriteFile(filepath.Join(dir, reportFile), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	n, err := Engine{}.Normalize(nil, w, scanner.Provenance{Engine: "zap"}, s)
@@ -81,57 +84,96 @@ func TestPassiveModeClaimsNoActiveCoverage(t *testing.T) {
 	}
 }
 
-// Every ZAP mode is gated at intrusive. Passive mode's passivity is unproven
-// (it relies on -quickprogress, documented only as a progress display), so it
-// must not run at the default profile until that is shown against a real ZAP.
-func TestProfileGatingIsIntrusiveInEveryMode(t *testing.T) {
-	for _, m := range []string{"", "passive", "active", "PASSIVE"} {
+// Passive ZAP sends reads through the guard and is gated like Nuclei; the
+// active scanner sends attack payloads and is gated at aggressive.
+func TestProfileGating(t *testing.T) {
+	for m, want := range map[string]model.Profile{
+		"": model.ProfileStandard, "passive": model.ProfileStandard, "PASSIVE": model.ProfileStandard,
+		"active": model.ProfileAggressive, "ACTIVE": model.ProfileAggressive,
+	} {
 		s := scanner.Settings{Extra: map[string]string{"mode": m}}
-		if got := (Engine{}).RequiredProfile(s); got != model.ProfileAggressive {
-			t.Errorf("mode %q required profile = %s, want intrusive", m, got)
+		if got := (Engine{}).RequiredProfile(s); got != want {
+			t.Errorf("mode %q required profile = %s, want %s", m, got, want)
 		}
 	}
 }
 
-// ZAP must not accumulate state in the operator's home directory, and must not
-// be handed credentials.
-func TestInvocationIsolatesZAPState(t *testing.T) {
-	w := scanner.Workspace{Dir: t.TempDir(), OutputPath: filepath.Join(t.TempDir(), "r.json")}
-	inv, err := Engine{}.Invocation(
-		scanner.Target{BaseURL: "http://127.0.0.1:8080", Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true}, w,
-		scanner.Availability{Present: true, Path: "/opt/zap/zap.sh", Version: "2.15.0"})
+type plan struct {
+	Jobs []struct {
+		Type       string         `yaml:"type"`
+		Parameters map[string]any `yaml:"parameters"`
+	} `yaml:"jobs"`
+}
+
+func invoke(t *testing.T, target, m string) (scanner.Invocation, plan) {
+	t.Helper()
+	dir := t.TempDir()
+	inv, err := (Engine{}).Invocation(scanner.Target{BaseURL: target},
+		scanner.Settings{Extra: map[string]string{"mode": m}}, engines.Resolved{}, scanner.Workspace{Dir: dir})
 	if err != nil {
-		t.Fatalf("invocation: %v", err)
+		t.Fatal(err)
 	}
-	args := strings.Join(inv.Spec.Args, " ")
-	if !strings.Contains(args, "-cmd") {
-		t.Error("ZAP was not run in one-shot mode; a daemon has a lifecycle this does not manage")
+	raw, err := os.ReadFile(filepath.Join(dir, planFile))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(args, "-dir "+filepath.Join(w.Dir, "zap-home")) {
-		t.Errorf("ZAP was not given a private home inside the workspace: %s", args)
+	var p plan
+	if err := yaml.Unmarshal(raw, &p); err != nil {
+		t.Fatalf("the plan is not YAML: %v\n%s", err, raw)
 	}
-	if _, err := os.Stat(filepath.Join(w.Dir, "zap-home")); err != nil {
-		t.Error("the private ZAP home was not created")
+	return inv, p
+}
+
+func jobTypes(p plan) []string {
+	var out []string
+	for _, j := range p.Jobs {
+		out = append(out, j.Type)
 	}
-	// The JVM launcher genuinely needs these; nothing else, and no credential.
-	for _, name := range inv.EnvNames {
-		switch name {
-		case "JAVA_HOME", "PATH", "TMPDIR":
-		default:
-			t.Errorf("ZAP asked for the environment variable %q", name)
+	return out
+}
+
+// The passive plan provably contains no active-scan job, and its spider
+// neither submits nor posts forms; only active mode adds the active scanner.
+func TestThePassivePlanHasNoActiveScan(t *testing.T) {
+	_, passive := invoke(t, "http://127.0.0.1:3000", "passive")
+	if got := strings.Join(jobTypes(passive), ","); got != "spider,passiveScan-wait,report" {
+		t.Errorf("passive jobs = %s", got)
+	}
+	spider := passive.Jobs[0].Parameters
+	if spider["processForm"] != false || spider["postForm"] != false {
+		t.Errorf("the passive spider handles forms: %v", spider)
+	}
+	if _, active := invoke(t, "http://127.0.0.1:3000", "active"); strings.Join(jobTypes(active), ",") !=
+		"spider,passiveScan-wait,activeScan,report" {
+		t.Errorf("active jobs = %v", jobTypes(active))
+	}
+}
+
+// ZAP is pointed at the gateway and at nothing else, and a hostile target URL
+// stays a value in the plan.
+func TestZAPGoesThroughTheGatewayAndTheTargetStaysData(t *testing.T) {
+	inv, p := invoke(t, "http://127.0.0.1:3000/a\njobs:\n- type: activeScan", "passive")
+	args := strings.Join(inv.Run.Args, " ")
+	for _, want := range []string{"network.connection.httpProxy.enabled=true",
+		"network.connection.httpProxy.host=127.0.0.1", "network.connection.httpProxy.port=8080",
+		"-silent", "start.checkForUpdates=false"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("ZAP is run without %q: %s", want, args)
 		}
 	}
-	if inv.Provenance.Verified {
-		t.Error("a user-installed binary was reported as verified")
+	if got := strings.Join(jobTypes(p), ","); got != "spider,passiveScan-wait,report" {
+		t.Errorf("a target URL changed the plan's jobs: %s", got)
+	}
+	if !inv.Run.ReadOnlyRoot || len(inv.Run.Mounts) != 1 || inv.Run.JoinNetworkOf != "" {
+		t.Errorf("unexpected container shape: %+v", inv.Run)
 	}
 }
 
 // A report that will not parse is a failure, not an empty result.
 func TestMalformedReportIsAnError(t *testing.T) {
 	dir := t.TempDir()
-	w := scanner.Workspace{Dir: dir, OutputPath: filepath.Join(dir, "report.json")}
-	if err := os.WriteFile(w.OutputPath, []byte("{not json"), 0o600); err != nil {
+	w := scanner.Workspace{Dir: dir}
+	if err := os.WriteFile(filepath.Join(dir, reportFile), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := (Engine{}).Normalize(nil, w, scanner.Provenance{}, scanner.Settings{}); err == nil {
@@ -141,21 +183,16 @@ func TestMalformedReportIsAnError(t *testing.T) {
 
 // A missing report with no stdout is a failure too.
 func TestMissingReportIsAnError(t *testing.T) {
-	dir := t.TempDir()
-	w := scanner.Workspace{Dir: dir, OutputPath: filepath.Join(dir, "absent.json")}
+	w := scanner.Workspace{Dir: t.TempDir()}
 	if _, err := (Engine{}).Normalize(nil, w, scanner.Provenance{}, scanner.Settings{}); err == nil {
 		t.Fatal("a missing ZAP report was accepted as an empty result")
 	}
 }
 
-// ZAP's unauthenticated operation and unpinned add-on state must be stated.
+// What ZAP did not reach must be stated.
 func TestLimitationsAreStated(t *testing.T) {
 	n := normalize(t, sample, scanner.Settings{})
-	for _, want := range []string{
-		"does not pass identity credentials",
-		"which Sulayi does not pin",
-		"cannot constrain where a ZAP rule sends a request",
-	} {
+	for _, want := range []string{"anonymous identity", "following links", PassiveOnlyLimitation} {
 		if !mentions(n.Limitations, want) {
 			t.Errorf("limitations do not mention %q: %v", want, n.Limitations)
 		}
@@ -192,63 +229,4 @@ func mentions(all []string, substr string) bool {
 		}
 	}
 	return false
-}
-
-// zap.sh talks about the JVM before it starts it, and the first version-shaped
-// token in its output is Java's. Recording that as the engine version is a
-// provenance failure, and provenance is most of what this project claims to add
-// over running the scanner directly.
-func TestVersionIsZAPsOwnNotTheJVMs(t *testing.T) {
-	// Verbatim from ZAP 2.17.0 on JDK 21.
-	const real = "Found Java version 21.0.2\n" +
-		"Available memory: 36864 MB\n" +
-		"Using JVM args: -Xmx9216m\n" +
-		"2.17.0\n"
-
-	if got := parseVersion(real); got != "2.17.0" {
-		t.Errorf("parseVersion = %q, want ZAP's own 2.17.0 rather than the JVM's", got)
-	}
-
-	// The update warning appears on stderr after the version on some installs.
-	const withWarning = "Found Java version 21.0.2\n2.17.0\n" +
-		"No check for updates for over 3 month - add-ons may well be out of date\n"
-	if got := parseVersion(withWarning); got != "2.17.0" {
-		t.Errorf("parseVersion = %q with a trailing warning, want 2.17.0", got)
-	}
-
-	for _, none := range []string{"", "Found Java version 21.0.2", "no version here\n"} {
-		if got := parseVersion(none); got != "" {
-			t.Errorf("parseVersion(%q) = %q, want empty: only ZAP's own line counts", none, got)
-		}
-	}
-}
-
-// The launcher needs a JVM, and it locates one with JAVA_HOME and PATH. Probing
-// it with no environment at all meant zap.sh exited 1 and ZAP was reported as
-// not installed — so it could never be detected on a normal installation.
-func TestTheVersionProbeGetsTheEnvironmentTheLauncherNeeds(t *testing.T) {
-	want := map[string]bool{"JAVA_HOME": true, "PATH": true, "TMPDIR": true}
-	for _, n := range launcherEnvNames {
-		if !want[n] {
-			t.Errorf("the launcher is given %q, which it does not need", n)
-		}
-		delete(want, n)
-	}
-	for n := range want {
-		t.Errorf("the launcher is not given %q and cannot find a JVM without it", n)
-	}
-
-	// And the scan uses the same list, so detection and execution cannot drift.
-	dir := t.TempDir()
-	inv, err := Engine{}.Invocation(
-		scanner.Target{BaseURL: "http://127.0.0.1:8080", Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true},
-		scanner.Workspace{Dir: dir, OutputPath: filepath.Join(dir, "z.json")},
-		scanner.Availability{Present: true, Path: "/opt/zap/zap.sh", Version: "2.17.0"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(inv.EnvNames) != len(launcherEnvNames) {
-		t.Errorf("the scan declares %v, the probe uses %v", inv.EnvNames, launcherEnvNames)
-	}
 }

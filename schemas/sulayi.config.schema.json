@@ -11,7 +11,7 @@
   "properties": {
     "apiVersion": {
       "type": "string",
-      "const": "sulayi/v1alpha1",
+      "const": "sulayi/v1alpha2",
       "description": "Configuration contract version. Required from the first release so that adding it later cannot invalidate existing files."
     },
     "target": {
@@ -651,8 +651,15 @@
     "engines": {
       "type": "object",
       "additionalProperties": false,
-      "description": "External scanning engines. Each is a known integration, not a command you compose: there is deliberately no command, args or env field, because those would make Sulayi a general process runner and turn its argument-vector construction, minimal environment and profile gating into things a configuration file could opt out of. An engine's results are recorded as observed and are never promoted to confirmed on the engine's own confidence.",
+      "description": "External scanning engines. Each is a known integration, not a command you compose. Engines run as containers pinned by digest, with no network of their own; an engine that reaches the target does so only through Sulayi's gateway, under the same scope, profile and budget as Sulayi's own requests (ADR-0030). They are installed only by `sulayi engines install`, never during an assessment. An engine's results are recorded as observed and are never promoted to confirmed on the engine's own confidence.",
       "properties": {
+        "runtime": {
+          "enum": [
+            "docker",
+            "podman"
+          ],
+          "description": "The container runtime. Empty uses whichever is found, Docker first. Registry logins stored for either are never used."
+        },
         "sourceRoot": {
           "type": "string",
           "description": "An application checkout, for engines that read code."
@@ -660,28 +667,16 @@
         "nuclei": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Nuclei. Templates are executable security logic and must be supplied locally: Sulayi will not let Nuclei fetch its own, because a corpus that changed overnight makes results incomparable. Unsigned templates, code templates, headless browsing, redirect following, cloud upload and out-of-band interaction are all disabled.",
+          "description": "Nuclei, in a container that reaches the target only through Sulayi's gateway. The template corpus is the registry's pinned nuclei-templates archive unless you supply one. Unsigned templates, code templates, headless browsing, redirect following, cloud upload and out-of-band interaction are all disabled.",
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Engines are off by default: none runs because it happens to be installed."
-            },
-            "executable": {
-              "type": "string",
-              "description": "Explicit path. Empty looks the engine's own binary name up on PATH."
+              "description": "Unset (the default): the engine runs when it is installed and the assessment finds it applicable. false never runs it. true requires it, so an engine that cannot run is reported as blocked rather than unavailable."
             },
             "timeoutSeconds": {
               "type": "integer",
               "minimum": 0,
               "maximum": 7200
-            },
-            "passEnv": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-              },
-              "description": "Variables to forward. The engine's environment is otherwise built from nothing, and this tool's identity credentials can never be forwarded."
             },
             "severity": {
               "type": "array",
@@ -693,7 +688,7 @@
             },
             "templates": {
               "type": "string",
-              "description": "Local template directory. Required when nuclei is enabled. A git checkout is recorded by commit, which is what makes a run reproducible."
+              "description": "Optional local template directory, in place of the pinned corpus. A git checkout is recorded by commit."
             },
             "allowUnsignedTemplates": {
               "type": "boolean",
@@ -709,83 +704,111 @@
         "zap": {
           "type": "object",
           "additionalProperties": false,
-          "description": "ZAP, run one-shot rather than as a daemon, with a private home inside the run's workspace. It runs unauthenticated: Sulayi does not hand identity credentials to a third-party engine.",
+          "description": "ZAP, in a container that reaches the target only through Sulayi's gateway.",
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Engines are off by default: none runs because it happens to be installed."
-            },
-            "executable": {
-              "type": "string",
-              "description": "Explicit path. Empty looks the engine's own binary name up on PATH."
+              "description": "Unset (the default): the engine runs when it is installed and the assessment finds it applicable. false never runs it. true requires it, so an engine that cannot run is reported as blocked rather than unavailable."
             },
             "timeoutSeconds": {
               "type": "integer",
               "minimum": 0,
               "maximum": 7200
-            },
-            "passEnv": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-              },
-              "description": "Variables to forward. The engine's environment is otherwise built from nothing, and this tool's identity credentials can never be forwarded."
-            },
-            "severity": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "pattern": "^[a-z]{1,16}$"
-              },
-              "description": "Optional severity filter, in the engine's own vocabulary."
             },
             "mode": {
               "enum": [
                 "passive",
                 "active"
               ],
-              "description": "Defaults to passive. \"active\" runs ZAP's active scanner, which sends attack payloads and therefore requires assessment.profile: intrusive. A passive run does not assess injection and does not claim to."
+              "description": "Defaults to passive. \"active\" runs ZAP's active scanner, which sends attack payloads and therefore requires assessment.profile: aggressive."
             }
           }
         },
         "sast": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Semgrep or opengrep. opengrep is preferred when both are installed: it is the fork without Semgrep's AUTO metrics default and without the registry rule licence. Rules must be local \u2014 a registry identifier would fetch over the network and, for Semgrep, enable telemetry. Source findings are observations, not evidence that anything is reachable at runtime.",
+          "description": "Static analysis with opengrep (default) or Semgrep CE, in a container with no network that reads the checkout read-only. Rules must be local: a registry identifier would fetch over the network and, for Semgrep, enable telemetry. Source findings are observations, not evidence that anything is reachable at runtime.",
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Engines are off by default: none runs because it happens to be installed."
-            },
-            "executable": {
-              "type": "string",
-              "description": "Explicit path. Empty looks the engine's own binary name up on PATH."
+              "description": "Unset (the default): the engine runs when it is installed and the assessment finds it applicable. false never runs it. true requires it, so an engine that cannot run is reported as blocked rather than unavailable."
             },
             "timeoutSeconds": {
               "type": "integer",
               "minimum": 0,
               "maximum": 7200
             },
-            "passEnv": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-              },
-              "description": "Variables to forward. The engine's environment is otherwise built from nothing, and this tool's identity credentials can never be forwarded."
+            "engine": {
+              "enum": [
+                "opengrep",
+                "semgrep"
+              ],
+              "description": "Which analyser runs. Defaults to opengrep."
+            },
+            "rules": {
+              "type": "string",
+              "description": "Local rule file or directory. Sulayi ships no rules, so source analysis is not selected without one."
+            }
+          }
+        },
+        "trivy": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Trivy: known-vulnerable dependencies and infrastructure-as-code misconfiguration in the checkout, offline against the vulnerability database `sulayi engines install trivy` fetched.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Unset (the default): the engine runs when it is installed and the assessment finds it applicable. false never runs it. true requires it, so an engine that cannot run is reported as blocked rather than unavailable."
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7200
             },
             "severity": {
               "type": "array",
               "items": {
-                "type": "string",
-                "pattern": "^[a-z]{1,16}$"
+                "enum": [
+                  "unknown",
+                  "low",
+                  "medium",
+                  "high",
+                  "critical"
+                ]
               },
-              "description": "Optional severity filter, in the engine's own vocabulary."
+              "description": "Optional: report only these severities, in Trivy's own vocabulary."
+            }
+          }
+        },
+        "gitleaks": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Gitleaks: secrets committed to the checkout or its history. Matched values are redacted by Gitleaks and never imported.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Unset (the default): the engine runs when it is installed and the assessment finds it applicable. false never runs it. true requires it, so an engine that cannot run is reported as blocked rather than unavailable."
             },
-            "rules": {
-              "type": "string",
-              "description": "Local rule file or directory. Required when sast is enabled. Sulayi ships no rules."
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7200
+            }
+          }
+        },
+        "schemathesis": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Schemathesis: generated requests against every operation in discovery.openAPIFile, through Sulayi's gateway. Reports server errors and accepted invalid input as observations; claims no weakness class.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Unset (the default): the engine runs when it is installed and the assessment finds it applicable. false never runs it. true requires it, so an engine that cannot run is reported as blocked rather than unavailable."
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7200
             }
           }
         }
@@ -842,7 +865,7 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 50,
-              "description": "How many same-origin scripts are fetched. Default 5. To read none, set javascript: false — a budget of zero would leave the source reporting that it ran."
+              "description": "How many same-origin scripts are fetched. Default 5. To read none, set javascript: false \u2014 a budget of zero would leave the source reporting that it ran."
             },
             "maxBytes": {
               "type": "integer",
@@ -1095,6 +1118,10 @@
             "critical"
           ],
           "description": "Lowest severity of a SUSPECTED finding that fails the run."
+        },
+        "baseline": {
+          "type": "string",
+          "description": "Path to the report.json of an earlier, accepted run. Findings it already reported are marked inBaseline and do not fail the run; every other finding still does. Empty compares with nothing."
         }
       }
     },

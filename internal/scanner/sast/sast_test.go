@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jaylordibe/sulayi/internal/engines"
 	"github.com/jaylordibe/sulayi/internal/model"
 	"github.com/jaylordibe/sulayi/internal/scanner"
 )
@@ -22,12 +23,7 @@ const sample = `{"results":[
 
 func normalize(t *testing.T, body string) scanner.Normalized {
 	t.Helper()
-	dir := t.TempDir()
-	w := scanner.Workspace{Dir: dir, OutputPath: filepath.Join(dir, "out.json")}
-	if err := os.WriteFile(w.OutputPath, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	n, err := Engine{}.Normalize(nil, w,
+	n, err := Opengrep().Normalize([]byte(body), scanner.Workspace{Dir: t.TempDir()},
 		scanner.Provenance{Engine: "sast", RuleSource: "local rules"}, scanner.Settings{})
 	if err != nil {
 		t.Fatalf("normalize: %v", err)
@@ -85,10 +81,10 @@ func TestRegistryRuleSourcesAreRefused(t *testing.T) {
 	for _, rules := range []string{ // sulayi:refuses-registry
 		"p/default", "r/go", "auto", "https://example.test/rules.yaml", // sulayi:refuses-registry
 	} {
-		_, err := Engine{}.Invocation(
+		_, err := Semgrep().Invocation(
 			scanner.Target{SourceRoot: t.TempDir(), Profile: model.ProfileStandard},
-			scanner.Settings{Enabled: true, RuleSource: rules},
-			scanner.Workspace{}, scanner.Availability{Present: true, Path: "/bin/semgrep"})
+			scanner.Settings{RuleSource: rules},
+			artefact(t), scanner.Workspace{})
 		if err == nil {
 			t.Errorf("the registry rule source %q was accepted", rules)
 			continue
@@ -101,15 +97,17 @@ func TestRegistryRuleSourcesAreRefused(t *testing.T) {
 
 // No rules at all is refused rather than defaulting to a registry.
 func TestNoRulesIsRefused(t *testing.T) {
-	_, err := Engine{}.Invocation(
-		scanner.Target{SourceRoot: t.TempDir(), Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true}, scanner.Workspace{},
-		scanner.Availability{Present: true, Path: "/bin/semgrep"})
-	if err == nil {
-		t.Fatal("a scan was invoked with no rules, so the analyser would choose its own")
+	why := Opengrep().Prerequisite(scanner.Target{SourceRoot: t.TempDir()}, scanner.Settings{})
+	if why == "" {
+		t.Fatal("a scan with no rules was considered runnable, so the analyser would choose its own")
 	}
-	if !strings.Contains(err.Error(), "ships no rules") {
-		t.Errorf("the refusal does not explain itself: %v", err)
+	if !strings.Contains(why, "ships none") {
+		t.Errorf("the reason does not explain itself: %v", why)
+	}
+	// And the invocation refuses it too, should anything reach it.
+	if _, err := Semgrep().Invocation(scanner.Target{SourceRoot: t.TempDir()},
+		scanner.Settings{}, artefact(t), scanner.Workspace{Dir: t.TempDir()}); err == nil {
+		t.Fatal("an invocation with no rules was built")
 	}
 }
 
@@ -119,11 +117,10 @@ func TestInvocationDisablesTelemetryAndNetwork(t *testing.T) {
 	if err := os.WriteFile(rules, []byte("rules: []\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	inv, err := Engine{}.Invocation(
+	inv, err := Opengrep().Invocation(
 		scanner.Target{SourceRoot: t.TempDir(), Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true, RuleSource: rules},
-		scanner.Workspace{Dir: t.TempDir(), OutputPath: filepath.Join(t.TempDir(), "o.json")},
-		scanner.Availability{Present: true, Path: "/usr/local/bin/opengrep", Version: "1.0.0"})
+		scanner.Settings{RuleSource: rules},
+		artefact(t), scanner.Workspace{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("invocation: %v", err)
 	}
@@ -132,7 +129,7 @@ func TestInvocationDisablesTelemetryAndNetwork(t *testing.T) {
 	// flags here asserted a bug, and the real binary rejected the invocation
 	// outright. What must hold for opengrep is structured output and no network
 	// behaviour it does not need.
-	args := strings.Join(inv.Spec.Args, " ")
+	args := strings.Join(inv.Run.Args, " ")
 	if !strings.Contains(args, "--json") {
 		t.Errorf("the invocation omits --json: %s", args)
 	}
@@ -141,20 +138,16 @@ func TestInvocationDisablesTelemetryAndNetwork(t *testing.T) {
 			t.Errorf("opengrep was passed %s, which its CLI rejects: %s", absent, args)
 		}
 	}
-	if inv.Provenance.Verified {
-		t.Error("a user-installed binary was reported as verified")
-	}
 
 	// Semgrep does have telemetry, and it stays off.
-	sg, err := Engine{}.Invocation(
+	sg, err := Semgrep().Invocation(
 		scanner.Target{SourceRoot: t.TempDir(), Profile: model.ProfileStandard},
-		scanner.Settings{Enabled: true, RuleSource: rules},
-		scanner.Workspace{Dir: t.TempDir(), OutputPath: filepath.Join(t.TempDir(), "o.json")},
-		scanner.Availability{Present: true, Path: "/usr/local/bin/semgrep", Version: "1.0.0"})
+		scanner.Settings{RuleSource: rules},
+		artefact(t), scanner.Workspace{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("invocation: %v", err)
 	}
-	sgArgs := strings.Join(sg.Spec.Args, " ")
+	sgArgs := strings.Join(sg.Run.Args, " ")
 	for _, required := range []string{"--metrics=off", "--disable-version-check", "--json"} {
 		if !strings.Contains(sgArgs, required) {
 			t.Errorf("the semgrep invocation omits %s: %s", required, sgArgs)
@@ -176,12 +169,8 @@ func TestAnalyserErrorsMakeTheResultPartial(t *testing.T) {
 }
 
 func TestMalformedOutputIsAnError(t *testing.T) {
-	dir := t.TempDir()
-	w := scanner.Workspace{Dir: dir, OutputPath: filepath.Join(dir, "o.json")}
-	if err := os.WriteFile(w.OutputPath, []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := (Engine{}).Normalize(nil, w, scanner.Provenance{}, scanner.Settings{}); err == nil {
+	if _, err := Opengrep().Normalize([]byte("{not json"), scanner.Workspace{Dir: t.TempDir()},
+		scanner.Provenance{}, scanner.Settings{}); err == nil {
 		t.Fatal("a malformed document was accepted as an empty result")
 	}
 }
@@ -224,8 +213,8 @@ func TestOpengrepAndSemgrepGetDifferentArgumentVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := t.TempDir()
-	w := scanner.Workspace{Dir: t.TempDir(), OutputPath: filepath.Join(t.TempDir(), "r.json")}
-	settings := scanner.Settings{Enabled: true, RuleSource: dir}
+	w := scanner.Workspace{Dir: t.TempDir()}
+	settings := scanner.Settings{RuleSource: dir}
 	target := scanner.Target{SourceRoot: src, Profile: model.ProfileStandard}
 
 	// Flags verified absent from the installed opengrep's own `scan --help`.
@@ -234,34 +223,32 @@ func TestOpengrepAndSemgrepGetDifferentArgumentVectors(t *testing.T) {
 		"--timeout", "--max-target-bytes",
 	}
 
-	og, err := Engine{}.Invocation(target, settings, w,
-		scanner.Availability{Present: true, Path: "/usr/local/bin/opengrep", Version: "1.29.0"})
+	og, err := Opengrep().Invocation(target, settings, artefact(t), w)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, flag := range absentFromOpengrep {
-		for _, a := range og.Spec.Args {
+		for _, a := range og.Run.Args {
 			if a == flag {
 				t.Errorf("opengrep was passed %s, which its CLI does not accept", flag)
 			}
 		}
 	}
-	if !contains(og.Spec.Args, "--json") || !contains(og.Spec.Args, "--no-rewrite-rule-ids") {
-		t.Errorf("opengrep lost a flag it needs: %v", og.Spec.Args)
+	if !contains(og.Run.Args, "--json") || !contains(og.Run.Args, "--no-rewrite-rule-ids") {
+		t.Errorf("opengrep lost a flag it needs: %v", og.Run.Args)
 	}
 
-	sg, err := Engine{}.Invocation(target, settings, w,
-		scanner.Availability{Present: true, Path: "/usr/local/bin/semgrep", Version: "1.0.0"})
+	sg, err := Semgrep().Invocation(target, settings, artefact(t), w)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Semgrep keeps telemetry suppression, which is the whole reason the flag
 	// existed: opengrep has no telemetry to suppress.
-	if !contains(sg.Spec.Args, "--metrics=off") {
-		t.Errorf("semgrep lost --metrics=off: %v", sg.Spec.Args)
+	if !contains(sg.Run.Args, "--metrics=off") {
+		t.Errorf("semgrep lost --metrics=off: %v", sg.Run.Args)
 	}
-	if !contains(sg.Spec.Args, "--no-rewrite-rule-ids") {
-		t.Errorf("semgrep lost --no-rewrite-rule-ids: %v", sg.Spec.Args)
+	if !contains(sg.Run.Args, "--no-rewrite-rule-ids") {
+		t.Errorf("semgrep lost --no-rewrite-rule-ids: %v", sg.Run.Args)
 	}
 }
 
@@ -274,17 +261,16 @@ func TestRuleIdsAreNotRewrittenToIncludeLocalPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/usr/local/bin/opengrep", "/usr/local/bin/semgrep"} {
-		inv, err := Engine{}.Invocation(
+		inv, err := For(filepath.Base(path)).Invocation(
 			scanner.Target{SourceRoot: t.TempDir(), Profile: model.ProfileStandard},
-			scanner.Settings{Enabled: true, RuleSource: dir},
-			scanner.Workspace{Dir: t.TempDir(), OutputPath: filepath.Join(t.TempDir(), "o.json")},
-			scanner.Availability{Present: true, Path: path, Version: "1"})
+			scanner.Settings{RuleSource: dir},
+			artefact(t), scanner.Workspace{Dir: t.TempDir()})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !contains(inv.Spec.Args, "--no-rewrite-rule-ids") {
+		if !contains(inv.Run.Args, "--no-rewrite-rule-ids") {
 			t.Errorf("%s: rule ids would be rewritten to include the rules path: %v",
-				filepath.Base(path), inv.Spec.Args)
+				filepath.Base(path), inv.Run.Args)
 		}
 	}
 }
@@ -296,4 +282,55 @@ func contains(all []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// artefact resolves an engine with a stand-in for opengrep's verified binary.
+func artefact(t *testing.T) engines.Resolved {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "opengrep")
+	if err := os.WriteFile(bin, []byte("binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return engines.Resolved{Artifact: bin}
+}
+
+// The container reads the checkout and rules read-only, with no network and a
+// read-only root; opengrep's verified binary is mounted, never fetched.
+func TestTheContainerOnlyReads(t *testing.T) {
+	rules := filepath.Join(t.TempDir(), "rules.yaml")
+	if err := os.WriteFile(rules, []byte("rules: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := artefact(t)
+	inv, err := Opengrep().Invocation(scanner.Target{SourceRoot: t.TempDir()},
+		scanner.Settings{RuleSource: rules}, r, scanner.Workspace{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inv.Run.ReadOnlyRoot {
+		t.Error("the root filesystem is writable")
+	}
+	var sawBinary bool
+	for _, m := range inv.Run.Mounts {
+		if !m.ReadOnly {
+			t.Errorf("%s is mounted writable", m.Target)
+		}
+		sawBinary = sawBinary || m.Source == r.Artifact
+	}
+	if !sawBinary || inv.Run.Entrypoint == "" {
+		t.Errorf("opengrep's verified binary is not what runs: %+v", inv.Run)
+	}
+	if _, err := Opengrep().Invocation(scanner.Target{SourceRoot: t.TempDir()},
+		scanner.Settings{RuleSource: rules}, engines.Resolved{}, scanner.Workspace{Dir: t.TempDir()}); err == nil {
+		t.Error("opengrep was invoked without its verified binary")
+	}
+}
+
+// Results name the file relative to the checkout, never the container's mount.
+func TestLocationsAreRelativeToTheCheckout(t *testing.T) {
+	n := normalize(t, `{"results":[{"check_id":"r","path":"/src/app.js","start":{"line":2},"end":{"line":2},
+	  "extra":{"message":"m","severity":"ERROR"}}],"errors":[],"paths":{"scanned":["/src/app.js"]}}`)
+	if got := n.Observations[0].Location; got != "app.js:2" {
+		t.Errorf("location = %q", got)
+	}
 }

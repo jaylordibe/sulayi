@@ -12,7 +12,7 @@
 # answers another account's token with 400 "Device token not found.", which the
 # outcome signal below names as not-found. Both seeded roles hold every
 # permission, so there is no role boundary to declare.
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://127.0.0.1:8000
 discovery:

@@ -742,6 +742,13 @@ type Finding struct {
 	// It is a pointer so that a native finding carries nothing: the absence of
 	// this field is what distinguishes something Sulayi established itself from
 	// something another tool reported.
+	// InBaseline marks a finding an earlier, accepted run already reported.
+	InBaseline bool
+	// Related names other findings, from another source, about the same
+	// location and weakness. Agreement is not verification: a related finding
+	// changes no state, severity or confidence; it tells a reader where to look
+	// once instead of twice.
+	Related  []string
 	External *ExternalSource
 	// ResourceID names the resource fixture a cross-owner finding is about, and
 	// OwnerIdentityID the identity that owns it. Both are empty for findings
@@ -852,9 +859,9 @@ type ExternalSource struct {
 	Engine string
 	// EngineVersion is what the tool reported about itself.
 	EngineVersion string
-	// ExecutablePath is where the binary that ran actually lives, so a report
-	// says which program produced this rather than which name was on PATH.
-	ExecutablePath string
+	// Image is the digest-pinned image the engine ran from, so a report says
+	// exactly which build produced this.
+	Image string
 	// RunID identifies the invocation within this assessment.
 	RunID string
 	// RuleID and RuleName identify the template, rule or plugin that fired.

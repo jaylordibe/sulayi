@@ -93,14 +93,17 @@ implementation genuinely exists or is imminent.
 | `internal/adapter` | adapter contract, hostile-output validation, execution boundary, provenance merging | ✅ |
 | `internal/proc` | one hardened subprocess supervisor, shared by adapters and engines | ✅ |
 | `internal/scanner` | external engine contract, supervision, normalization, failure accounting | ✅ |
-| `internal/scanner/*` | Nuclei, ZAP, Semgrep/opengrep integrations | ✅ static-tested (ADR-0015) |
+| `internal/scanner/*` | Nuclei, ZAP, Schemathesis, Trivy, Gitleaks, Semgrep/opengrep integrations | ✅ unit-tested; Trivy, Gitleaks, opengrep and Nuclei also run live (ADR-0030) |
+| `internal/container` | Docker and Podman: digest-pinned runs with no network, no registry login, resource limits | ✅ |
+| `internal/engines` | the embedded engine registry, install, verification and version selection | ✅ |
+| `internal/gateway` | the engines' only route to a target: a no-network container relaying to Sulayi's client, with a per-run isolation probe | ✅ (ADR-0030) |
 | `adapters/*` | out-of-process framework probes (Laravel, NestJS) | ✅ static tier (ADR-0014) |
 | `internal/openapi` | specification ingestion → operations + declared expectations | ✅ |
 | `internal/outcome` | response → access outcome classification | ✅ |
 | `internal/check` | check implementations | ✅ |
 | `internal/engine` | assessment lifecycle: plan, execute, record; owns the `Check` interface | ✅ |
 | `internal/store` | run persistence, evidence storage, permissions | ✅ |
-| `internal/report` | JSON and SARIF renderers; owns the versioned wire DTOs | ✅ |
+| `internal/report` | JSON, SARIF, Markdown and HTML renderers; owns the versioned wire DTOs | ✅ |
 
 **Status is ⬜ until code for that package is merged with tests.** A project whose thesis
 is honest accounting of what it could not test must not overstate its own completeness.
@@ -500,9 +503,14 @@ were read.*
 
 ## 11. External engines (M4)
 
+Superseded in part by ADR-0030: engines run only as digest-pinned containers with no
+network, and those that test a running application reach it through the gateway, which
+sends each request through `httpx.Client`. What follows about results still holds.
+
 ```
-Nuclei / ZAP / Semgrep
-        │  one supervisor: argv, minimal env, process group, budgets
+Nuclei / ZAP / Schemathesis / Trivy / Gitleaks / opengrep
+        │  container: digest-pinned, no network, read-only, limits
+        │  gateway (target-facing only): every request through httpx.Client
         ▼
    structured output
         │  bounded, sanitized, redacted

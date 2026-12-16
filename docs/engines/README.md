@@ -1,247 +1,172 @@
 # External engines
 
-Sulayi can orchestrate Nuclei, ZAP and a source analyser (opengrep or
-Semgrep). It does not reimplement what they do, and it does not believe what they
-say.
+Sulayi runs established scanners where they are stronger than anything it would write
+itself: Nuclei's templates, ZAP's passive and active rules, Schemathesis's generated
+requests, Trivy's vulnerability database, Gitleaks's secret rules, and a source analyser
+(opengrep or Semgrep). It does not reimplement what they do, and it does not believe what
+they say.
 
-> **Current status: Nuclei and ZAP are blocked in every profile.** They open their own
-> network connections, which Sulayi's scope enforcement — URL gate, dial-time address
-> checks, redirect policy, request budget, request log — cannot see. They are refused
-> before the binary is probed or started, recorded as a blocked ledger row with the
-> reason, and the terminal reports **COVERAGE REDUCED**. The integrations below are kept,
-> and the manual integration job still checks their argument vectors against real
-> binaries, so they can run again once a verified outbound-destination control exists
-> ([ADR-0019](../adr/0019-safety-enforced-at-the-http-client.md)). The source analyser
-> reads local files and is unaffected.
->
-> Not yet evaluated: whether ZAP can passively analyse traffic Sulayi has already
-> captured without making connections of its own. That needs a real ZAP to establish.
+Why they run the way they do is [ADR-0030](../adr/0030-engines-in-containers-behind-sulayis-client.md);
+the threats it answers are T-29 in the [threat model](../security/threat-model.md).
 
-## What Sulayi does and does not do
+## How an engine runs
 
-| It does | It does not |
-|---|---|
-| Supervise the process: explicit argv, no shell, process groups, timeouts, output budgets | Install, download or update any engine |
-| Build the environment from nothing, so your credentials cannot reach a scanner | Pass identity credentials to a third-party process |
-| Record which binary ran, its version and which corpus | Claim it knows the binary is genuine |
-| Normalise results and preserve each engine's own severity and confidence | Convert an engine's severity into its own |
-| Account honestly for engines that failed, timed out or never ran | Treat a failed engine as a clean result |
-| Ship no templates and no rules | Write a rule corpus or a payload library |
+- **Only as a container pinned by digest**, on Docker or Podman. There is no setting for
+  a binary on your machine. The image and every artefact an engine needs (Nuclei's
+  template corpus, Trivy's database, opengrep's binary) come from Sulayi's built-in
+  registry, `internal/engines/registry.json`, and are verified against the checksum or
+  signature recorded there.
+- **With no network of its own** (`--network none`), a read-only root filesystem, a
+  non-root user, and memory, CPU, process and time limits. It never receives your
+  credentials, your environment or a registry login.
+- **Engines that read local files** (Trivy, Gitleaks, the source analyser) see only the
+  checkout in `engines.sourceRoot`, mounted read-only.
+- **Engines that send requests** (Nuclei, ZAP, Schemathesis) share the network namespace
+  of Sulayi's gateway, a container with no network either. The gateway carries bytes
+  over its standard input and output to the Sulayi process, which sends each request
+  through the same client as every native check: scope, the profile's safety guard,
+  pacing, the request budget and the request log apply, and the log names the engine
+  that sent each request. HTTPS is terminated with a certificate authority made for the
+  run, whose key never leaves Sulayi's memory. Before any engine joins it, a probe in the
+  gateway's namespace must show that it has no interface but loopback, reaches no host
+  address and resolves no name; otherwise the gateway is stopped and the engines do not
+  run.
+- **Engines may use at most half of `maxRequests`**, so the native checks that run after
+  them keep the rest. An engine whose requests stopped being sent is reported as partial
+  and claims no weakness class.
+- **Engines send as an anonymous visitor.** No identity's credential reaches an engine
+  or the gateway; anything reachable only when signed in is not scanned by them, and
+  every run says so.
 
-**Every engine result is `observed`.** Sulayi's severity for it is
-`unassessed`, which has no rank and cannot satisfy a policy threshold. An engine
-saying `critical` is that engine's opinion of its own rule. Two engines agreeing
-is not verification.
+## What their results mean
 
-## Validation status
+**Every engine result is `observed`.** Sulayi's severity for it is `unassessed`, which has
+no rank and cannot satisfy a policy threshold. An engine saying `critical` is that
+engine's opinion of its own rule. Two engines agreeing is not verification: a finding
+another engine reported at the same place for the same weakness is listed under
+`related`, and nothing else about either changes.
 
-There are three integrations. The source-analysis one accepts two different
-binaries, and only one of them has been run.
-
-| Integration | Binary | Status | Version exercised |
-|---|---|---|---|
-| Nuclei | `nuclei` | **real binary validated** — argv accepted, real output parsed | v3.11.1 |
-| ZAP | `zap.sh` | **real binary validated** — detected, version parsed, confined to its workspace | 2.17.0 |
-| Source analysis | `opengrep` | **real binary validated** — argv accepted, real output parsed | v1.29.0 |
-| Source analysis | `semgrep` | **integration support only — never executed** | none |
-
-"Real binary validated" means an automated test ran that binary and asserted the
-result: `internal/scanner/integration_test.go`, which skips when the binary is
-absent so ordinary CI stays deterministic.
-
-**Semgrep has never been run.** Its argument vector was written from Semgrep's
-documented CLI and no test has ever executed it. That is precisely the condition
-that left the opengrep integration broken for an entire milestone — it was
-assumed to share Semgrep's flags, it does not, and every opengrep run exited 2
-until a real binary was tried. Treat Semgrep support as untested code, prefer
-opengrep, and please report what happens if you run Semgrep.
-
-No compatibility is claimed for versions other than those above.
+A weakness class counts as assessed by an engine only when the engine completed and its
+integration claims the class; the report's `classes` matrix says, for each class, which
+native checks and which registered engines can assess it, and what did in this run.
 
 ## Installing
 
-Nothing here is installed for you — a security tool that installs software is a
-supply chain. `sulayi doctor` reports what is present and what each absent engine
-would unlock, and changes nothing.
+Nothing is installed during an assessment, and nothing is installed unless you ask.
 
-| Engine | Get it from |
-|---|---|
-| Nuclei | <https://github.com/projectdiscovery/nuclei> |
-| ZAP | <https://www.zaproxy.org/download/> |
-| opengrep | <https://github.com/opengrep/opengrep> |
-| Semgrep | <https://semgrep.dev> |
+```sh
+sulayi engines list              # what exists, approved versions, what each adds
+sulayi engines install trivy     # pull by digest, download and verify its artefacts
+sulayi engines status            # what is installed and verified here
+sulayi engines update            # move to the registry's newest approved version
+sulayi engines use trivy@0.77.0  # select another installed, approved version
+sulayi doctor                    # runtime, gateway and engines, changing nothing
+```
+
+Installed engines live in `sulayi/engines` under your user cache directory (or `SULAYI_ENGINES_DIR`). Images are
+pulled with an empty registry configuration, so a login stored for Docker or Podman is
+never read.
+
+## Which engines run
+
+An installed engine runs when the assessment can use it and the profile allows it.
+`enabled: false` keeps one off; `enabled: true` requires it, so its absence is reported
+as blocked rather than unavailable.
+
+| Engine | Registry version | Needs | Profile | Assesses |
+|---|---|---|---|---|
+| Trivy | 0.77.0 | `sourceRoot` | `safe` | vulnerable dependencies, infrastructure as code |
+| Gitleaks | 8.30.1 | `sourceRoot` | `safe` | secrets in the checkout and its git history |
+| opengrep / Semgrep | 2.1.0 / 1.189.0 | `sourceRoot`, `sast.rules` | `safe` | your own source rules |
+| Nuclei | 3.11.1 | the gateway | `standard` | known vulnerabilities and misconfigurations (templates) |
+| ZAP passive | 2.17.1 | the gateway | `standard` | what passive rules see while spidering |
+| ZAP active | 2.17.1 | the gateway | `aggressive` | ZAP's active scanner, which sends attack payloads |
+| Schemathesis | 4.36.1 | the gateway, `discovery.openAPIFile` | `standard` | server errors and accepted invalid input, per documented operation |
+
+A release build carries the gateway's image digest. A development build has one only if
+it was built with `make gateway-image` first; without it, the engines that send requests
+are unavailable and `sulayi doctor` says so.
 
 ## Nuclei
 
 ```yaml
 engines:
   nuclei:
-    enabled: true
-    executable: /usr/local/bin/nuclei
-    templates: ./nuclei-templates
+    templates: ./nuclei-templates   # optional; default: the registry's pinned corpus
+    severity: [high, critical]
     rateLimit: 50
 ```
 
-`templates` is **required**. Nuclei will otherwise fetch and use whatever the
-public repository holds today, which makes two runs a week apart incomparable and
-makes the corpus an unrecorded dependency. Point it at a checkout; if it is a git
-checkout the commit is recorded, and if it is not, the report says the corpus is
-unpinned.
-
-### opengrep and Semgrep do not share a command line
-
-They are close enough to look identical and are not. Verified against
-opengrep v1.29.0's own `scan --help`:
-
-| Flag | Semgrep | opengrep |
-|---|---|---|
-| `--config`, `--json`, `--no-git-ignore`, `--no-rewrite-rule-ids` | yes | yes |
-| `--output` | yes | **no** — results come back on stdout |
-| `--metrics=off` | yes | **no** — opengrep removed telemetry rather than making it configurable |
-| `--disable-version-check` | yes | **no** |
-| `--quiet`, `--timeout`, `--max-target-bytes` | yes | **no** |
-
-Sulayi builds a different argument vector for each, chosen by the executable's name.
-Before that it passed Semgrep's flags to both, so every opengrep run exited 2 with
-`unknown option '--metrics'` — the preferred engine could never run.
-
-`--no-rewrite-rule-ids` is passed to both. Without it, a rule loaded from a local file is
-renamed to include that file's path, so `sulayi-marker` in `/tmp/xyz/rules.yaml` becomes
-`tmp.xyz.rules.sulayi-marker`: the operator's directory layout ends up in every finding,
-and the finding id changes between runs whenever the rules directory is temporary.
-
-**Semgrep's own argument vector has not been verified against a real binary.** opengrep
-has. If you run Semgrep and something is rejected, that is the reason.
-
-### Your own templates are unsigned
-
-Nuclei skips templates that carry no signature, and a template you wrote carries
-none. So a corpus of your own templates would be excluded in full: Nuclei would
-exit successfully, print nothing, and Sulayi would report a completed
-scan with no findings — having executed no security logic at all.
-
-That run is refused before it starts. If nothing in the directory is signed:
-
-> none of the 12 templates in ./nuclei-templates carries a Nuclei signature, and
-> unsigned templates are excluded from execution, so this run would check nothing
-> and report no findings.
-
-For your own templates, say so:
-
-```yaml
-engines:
-  nuclei:
-    templates: ./my-templates
-    allowUnsignedTemplates: true
-```
-
-It defaults to `false` because a template is executable logic aimed at your own
-target, and running unverified logic is a decision worth making on purpose. When
-you do set it, every observation's provenance and the report's limitations record
-that the check was waived — a control you turned off is never reported as one
-that held.
-
-A mixed corpus runs, and the provenance says how much of it did: *"40 of 52
-templates are signed and the remaining 12 are excluded from execution, so the
-corpus that ran is smaller than the directory."*
-
-### ZAP needs three environment variables
-
-`zap.sh` is a launcher: it locates a JVM and execs it. It is given `JAVA_HOME`, `PATH` and
-`TMPDIR`, and nothing else — not the assessment's credentials, not your shell. Given
-nothing at all, as it was before the release gate, it cannot find java, exits 1, and Sulayi
-reports ZAP as not installed.
-
-Its version is read from the line containing only a version number. `zap.sh` prints
-`Found Java version 21.0.2` before its own `2.17.0`, and taking the first version-shaped
-token recorded the JVM as the engine.
-
-Hardening applied on every run, checked against Nuclei v3.11.x:
-
-| Passed explicitly | Why |
-|---|---|
-| `-disable-unsigned-templates` | Templates are executable logic. Defaults to off. Omitted only when you set `allowUnsignedTemplates` — see below. |
-| `-no-interactsh` | Out-of-band callbacks otherwise go to a third-party service. |
-| `-disable-update-check` | An unannounced network call, and corpus drift mid-run. |
-| `-jsonl` | Structured output; terminal text is never scraped. |
-
-Never passed: `-code`, `-headless`, `-allow-local-file-access`,
-`-follow-redirects`, `-dashboard`, `-cloud-upload`, `-update-templates`,
-`-proxy`, `-interactsh-server`. All default to off; they are listed because "we
-did not pass it" is only a control if you can see it was a decision.
-
-**The honest limit:** once Nuclei is running, Sulayi cannot constrain
-what an individual template does. A template in your corpus can address a host of
-its own choosing. Redirects are not followed and OAST is disabled, which narrows
-this; it does not close it, and every run says so.
+Passed on every run: `-proxy` to the gateway and `-proxy-internal`, `-no-interactsh`
+(out-of-band callbacks would go to a third-party service), `-disable-update-check`, and
+`-disable-unsigned-templates` unless you set `allowUnsignedTemplates: true` for a corpus
+of your own. A directory of only unsigned templates is refused before the run, because
+Nuclei would exclude every one and report a clean scan having run nothing. Whether
+Nuclei's `dns`, `network` and `ssl` templates honour the proxy is not documented; in the
+gateway they reach nothing, and their classes stay unassessed.
 
 ## ZAP
 
 ```yaml
 engines:
   zap:
-    enabled: true
-    executable: /opt/zap/zap.sh
-    mode: passive        # or: active
+    mode: passive   # or active, which needs profile: aggressive
 ```
 
-Run one-shot (`zap.sh -cmd`), not as a daemon, with a private home inside the
-run's workspace so a scan cannot accumulate state in your home directory.
+ZAP runs one automation plan: its spider with form submission and posting off, its
+passive rules, then (active mode only) its active scanner, against the target alone.
+Passive mode is gated at `standard`, not `safe`, because a spider follows every link and
+a link can change state with a GET nobody listed. A passive run does not assess injection
+or cross-site scripting and does not claim to.
 
-- **`passive`** (default) is meant to spider and report what passive rules observe.
-  It **also requires the `aggressive` profile**, so ZAP never runs at the default
-  profile. Its passivity rests on `-quickprogress`, which ZAP's
-  [Quick Start command-line documentation](https://www.zaproxy.org/docs/desktop/addons/quick-start/cmdline/)
-  describes only as showing progress bars, and no `-quick*` option disables the
-  active scanner. Until a run against a real ZAP shows that no active-scan job
-  executes, passive mode is gated as if it were active.
-- **`active`** additionally runs ZAP's active scanner, which sends attack
-  payloads. It requires the `aggressive` profile.
+## Schemathesis
 
-A passive run **does not assess injection or cross-site scripting** and does not
-claim to: those classes stay in `classesNotAssessed`, because passive rules
-observe responses and never send the payloads that would test them.
+```yaml
+discovery:
+  openAPIFile: ./openapi.yaml
+engines:
+  schemathesis: {}
+```
 
-ZAP runs **unauthenticated**. Sulayi does not hand identity credentials
-to a third-party engine, so anything reachable only when signed in is unscanned.
-That is a deliberate trade, and it is reported on every run.
+Schemathesis generates requests for every operation the document declares, with a fixed
+seed so two runs generate the same requests, and reports server errors and invalid input
+the operation accepted. Under `standard` it generates reads only; under `aggressive`,
+every method and its stateful phase. Its results claim no weakness class. **Provisional:**
+its argument vector follows the Schemathesis 4 command-line reference and has not yet been
+run against the pinned image.
 
-## Semgrep / opengrep
+## Trivy and Gitleaks
+
+Both read `engines.sourceRoot` with no network. Trivy uses the database the registry pins,
+downloaded and verified at install time, and never updates it during a run; it does not
+assess Java archives without a Java database. Gitleaks is asked to redact, and the
+matched text is never read: an observation names the rule, file, line and commit.
+
+## Source analysis
 
 ```yaml
 engines:
   sourceRoot: ../my-application
   sast:
-    enabled: true
-    executable: /usr/local/bin/opengrep
+    engine: opengrep   # or semgrep
     rules: ./sast-rules
 ```
 
-Either binary works: opengrep is a fork of Semgrep's engine with the same CLI and
-the same `--json` document. opengrep is preferred when both are installed —
-Semgrep's metrics default to `AUTO`, which sends telemetry when rules come from
-its registry, and those registry rules are licensed for internal use only.
-
-`rules` is **required and must be a local path**. A registry identifier such as
-`p/default` or `auto` is refused: it fetches over the network and, for Semgrep,
-enables telemetry. `--metrics=off` and `--disable-version-check` are passed
-regardless.
-
-**A source observation is not runtime proof.** A matched SQL-injection sink is
-not a reachable or exploitable one. Matched source lines are deliberately not
-imported: secrets live in source, and a report that quotes it copies your
-application into an artefact attached to tickets.
+`rules` is required and must be a local path: a registry identifier such as `p/default`
+fetches over the network and, for Semgrep, enables telemetry. opengrep and Semgrep do
+not share a command line, and Sulayi builds each one's own. Matched source lines are not
+imported, because secrets live in source. A source observation is not runtime proof.
 
 ## When something goes wrong
 
 | | |
 |---|---|
-| Binary missing | `blocked{engine_unavailable}`, naming what is unassessed |
-| Crash, or non-zero exit with no results | `blocked{engine_unavailable}` |
-| Timeout, output flood | `blocked{budget_exceeded}` — output is refused, never truncated |
-| Malformed output | `blocked{engine_unavailable}` |
-| Incomplete results | `blocked{budget_exceeded}`, results retained and marked partial, **no coverage claimed** |
+| Not installed, or no container runtime | `unavailable`, naming what that leaves unassessed |
+| Required (`enabled: true`) but cannot run | `blocked`, with the reason |
 | Profile does not permit it | `blocked{safety_policy}` |
+| Crash, timeout, output flood or malformed output | `blocked`; output is refused, never truncated into a result |
+| Ran out of its share of requests, or incomplete results | partial: results kept, **no class claimed** |
+| Gateway isolation not shown | the gateway is stopped and the engines that need it do not run |
 
-None of these is ever an empty result. A scanner that did not run assessed
-nothing, and the report says which classes that leaves unassessed.
+None of these is ever an empty result. An engine that did not run assessed nothing, and
+the report says which classes that leaves unassessed.

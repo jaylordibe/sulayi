@@ -109,7 +109,7 @@ compare against. [Add identities](#identities) and the same defect can be confir
 ```text
  target URL ──► discover ──► plan ──► attack ──► verify ──► report
                    │           │         │          │          │
-            OpenAPI, adapters, │   every request    │    JSON, SARIF,
+            OpenAPI, adapters, │   every request    │  JSON, SARIF, HTML,
        HAR, crawl, browser │   through one      │    coverage ledger,
                                │   safety-enforcing │    request log
                                │   HTTP client      │
@@ -143,11 +143,14 @@ compare against. [Add identities](#identities) and the same defect can be confir
 | Verification against an authenticated control request, with credential liveness checks | Implemented |
 | Coverage ledger: tested, blocked and untested, with a machine-readable cause each | Implemented |
 | Safety profiles, request budgets, interrupt handling and fixture restoration | Implemented |
-| JSON and SARIF reports, redacted evidence, request audit log | Implemented |
+| JSON, SARIF, Markdown and self-contained HTML reports, redacted evidence, request audit log | Implemented |
+| A capability matrix: every weakness class, what can assess it and what did in this run | Implemented |
+| A baseline: only findings an accepted earlier run did not report fail the build | Implemented |
+| Transport security: deprecated TLS versions, and a certificate that does not verify or is expiring | Implemented — tested against local TLS servers |
 | Framework adapters for Laravel and NestJS (static source reading) | Implemented |
 | Undocumented surface hints from `Link`, `robots.txt` and the app's own JavaScript | Implemented (recorded, not tested) |
-| Source analysis with your own opengrep/Semgrep rules | Experimental — Semgrep itself never executed |
-| Nuclei and ZAP integrations | Built, **currently blocked** (see [Safety](#safety)) |
+| External engines as digest-pinned containers, installed only on request: Trivy, Gitleaks, opengrep/Semgrep with your rules | Implemented — Trivy, Gitleaks and opengrep run against their pinned images; Semgrep's image not yet run |
+| Nuclei, ZAP and Schemathesis through Sulayi's gateway, so their requests obey scope, the profile and the budget | Nuclei run live through the gateway; ZAP and Schemathesis built and unit-tested, **not yet run against their images** |
 | Signing in through the app's own login: bearer token or cookie session (with CSRF), `--env` credentials files, roles, bounded re-authentication | Implemented — bearer logins are run against the Laravel Passport and NestJS JWT reference starters by the reference workflow; cookie sessions and CSRF are tested on local fixtures only |
 | Testing across accounts and roles from records Sulayi creates and deletes itself, against declared ownership and role rules | Implemented — validated on both reference starters, and confirmed every planted cross-owner and cross-role defect it reached on crAPI and Juice Shop |
 | Testing applications without an OpenAPI document: framework adapters, browser recordings (HAR, discovery only) and a bounded same-origin crawler, with a declared access policy as the oracle | Implemented — the crawler reads server-rendered links only |
@@ -411,12 +414,12 @@ terminal), and scope entries that each name one exact origin.
 A read-only method is assumed not to change state unless you list it in
 `assessment.stateChangingOperations` (for example `GET /logout`).
 
-> [!WARNING]
-> **Nuclei and ZAP are blocked in every profile.** They open their own network
-> connections, which Sulayi's scope enforcement cannot constrain. Enabling them records a
-> blocked ledger row and a **COVERAGE REDUCED** notice; neither is started. The
-> integrations are kept for when a verified outbound control exists. See
-> [ADR-0019](docs/adr/0019-safety-enforced-at-the-http-client.md).
+External engines never open a connection of their own. They run in containers with no
+network; the ones that test a running application reach it only through Sulayi's
+gateway, which hands every request to the same client, and is stopped if its isolation is
+not shown at the start of the run. Together they may use at most half of the request
+budget. See [External engines](docs/engines/README.md) and
+[ADR-0030](docs/adr/0030-engines-in-containers-behind-sulayis-client.md).
 
 ---
 
@@ -430,6 +433,8 @@ accident:
 .sulayi/runs/<run-id>/
   report.json       findings, evidence references and the coverage ledger
   report.sarif      SARIF 2.1.0 for code-scanning tools
+  report.md         the same report as Markdown, for a job summary or a comment
+  report.html       one page, no script, no external resource
   requests.jsonl    one redacted line per request
   evidence/         the exchanges behind each finding, content-addressed
   meta.json         what produced the run
@@ -489,7 +494,8 @@ as you list them.
 | [Threat model](docs/security/threat-model.md) | Sulayi's own attack surface, each control tied to a test |
 | [Weakness classes](docs/coverage.md) | every class a report accounts for, its standards and the checks that assess it |
 | [Architecture decisions](docs/adr/) | every consequential decision and the alternatives rejected |
-| [External engines](docs/engines/README.md) | Nuclei, ZAP and source analysis: configuration and status |
+| [External engines](docs/engines/README.md) | installing and running Trivy, Gitleaks, source analysis, Nuclei, ZAP and Schemathesis |
+| [Running in CI](docs/ci.md) | exit codes, report files, baselines and a GitHub Actions example |
 | [Writing an adapter](docs/adapters/contract.md) | the adapter contract, in any language |
 | [Roadmap](docs/roadmap.md) | the phases to the MVP, what is done and what is next |
 | [Changelog](CHANGELOG.md) | what changed |

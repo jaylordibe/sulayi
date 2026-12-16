@@ -7,7 +7,17 @@ GO      ?= go
 BINARY  := sulayi
 DIST    := dist
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)
-LDFLAGS := -s -w -X github.com/jaylordibe/sulayi/internal/cli.Version=$(VERSION)
+# The gateway image a target-facing engine reaches the target through
+# (ADR-0030). A release sets it to the published image pinned by digest; a
+# development build uses the id `make gateway-image` wrote, if any. Empty
+# keeps the image pinned in internal/gateway/image.go, which is empty until a
+# release pins one; without either, Nuclei, ZAP and Schemathesis are unavailable.
+# Both are expanded when the build runs, so `make gateway-image build` works.
+GATEWAY_IMAGE ?= $(shell cat $(DIST)/gateway-image.id 2>/dev/null)
+LDFLAGS = -s -w -X github.com/jaylordibe/sulayi/internal/cli.Version=$(VERSION) \
+	$(if $(GATEWAY_IMAGE),-X github.com/jaylordibe/sulayi/internal/gateway.Image=$(GATEWAY_IMAGE))
+CONTAINER ?= docker
+GATEWAY_ARCH ?= $(shell $(GO) env GOARCH)
 
 .DEFAULT_GOAL := check
 
@@ -17,6 +27,15 @@ build: ## Build the binary and the reference adapters into ./dist
 	$(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(DIST)/$(BINARY) ./cmd/sulayi
 	$(GO) build -trimpath -o $(DIST)/$(BINARY)-adapter-laravel ./adapters/laravel
 	$(GO) build -trimpath -o $(DIST)/$(BINARY)-adapter-nestjs ./adapters/nestjs
+
+.PHONY: gateway-image
+gateway-image: ## Build the gateway image locally (Docker or Podman; pulls nothing)
+	@mkdir -p $(DIST)/gateway
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(GATEWAY_ARCH) $(GO) build -trimpath -ldflags '-s -w' \
+		-o $(DIST)/gateway/sulayi-gateway-$(GATEWAY_ARCH) ./cmd/sulayi-gateway
+	cp cmd/sulayi-gateway/Dockerfile $(DIST)/gateway/Dockerfile
+	$(CONTAINER) build --pull=false --build-arg TARGETARCH=$(GATEWAY_ARCH) \
+		--iidfile $(DIST)/gateway-image.id $(DIST)/gateway
 
 .PHONY: fmt
 fmt: ## Format all Go source

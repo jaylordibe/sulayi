@@ -89,7 +89,7 @@ func TestBrowserFindsASinglePageApplicationsAPIAndNeverWrites(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Setenv("TMPDIR", tmp)
 	}
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n  disposable: true\n" +
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n  disposable: true\n" +
 		"assessment:\n  profile: aggressive\n" +
 		"discovery:\n  probeWellKnownPaths: false\n  surface: {enabled: false}\n  crawl: {enabled: false}\n" +
 		"  browser: {enabled: true, executable: \"" + filepath.ToSlash(mustFind(t)) + "\"}\n"
@@ -164,7 +164,7 @@ func TestBrowserFindsASinglePageApplicationsAPIAndNeverWrites(t *testing.T) {
 func TestAnEnabledBrowserThatIsMissingIsAUsageError(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: http://127.0.0.1:1\n" +
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: http://127.0.0.1:1\n" +
 		"discovery:\n  browser: {enabled: true, executable: \"" + filepath.ToSlash(filepath.Join(dir, "no-such-chrome")) + "\"}\n"
 	if err := os.WriteFile(filepath.Join(dir, "sulayi.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)

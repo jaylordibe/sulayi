@@ -82,7 +82,7 @@ func TestInterruptStopsTheRunAndStillReports(t *testing.T) {
 	writeFiles(t, dir, map[string]string{
 		"openapi.json": `{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{` +
 			strings.Join(paths, ",") + `}}`,
-		"sulayi.yaml": "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + target + "\n" +
+		"sulayi.yaml": "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + target + "\n" +
 			"discovery:\n  probeWellKnownPaths: false\n",
 	})
 
@@ -170,7 +170,7 @@ func TestSecondInterruptExitsImmediately(t *testing.T) {
 		  "/api/orders/{orderId}":{
 		    "get":{"security":[{"bearer":[]}],"parameters":[{"name":"orderId","in":"path","required":true}]},
 		    "patch":{"security":[{"bearer":[]}],"parameters":[{"name":"orderId","in":"path","required":true}]}}}}`,
-		"sulayi.yaml": "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + target + "\n" +
+		"sulayi.yaml": "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + target + "\n" +
 			"discovery:\n  probeWellKnownPaths: false\n" +
 			"identities:\n" +
 			"  - id: alice\n    authentication:\n      type: bearer\n      credential:\n        env: SIGTEST_ALICE\n" +

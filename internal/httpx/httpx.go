@@ -139,7 +139,9 @@ type AuditRecord struct {
 	Method   string
 	URL      string
 	Identity string
-	Cleanup  bool
+	// Source is the request's Source: empty for Sulayi's own requests.
+	Source  string
+	Cleanup bool
 	// Outcome is "sent", "refused" (by the safety guard, scope or the budget),
 	// "not_sent" (cancelled before it left) or "error" (it may have reached the
 	// target and no response came back).
@@ -399,6 +401,10 @@ type Request struct {
 	// Identity names who the request is sent as, for the request log only. It
 	// grants nothing. Empty means anonymous.
 	Identity string
+	// Source names what asked for the request when it was not Sulayi's own
+	// work, such as "engine:nuclei", for the request log only. It grants
+	// nothing.
+	Source string
 	// BoundOrigin, when set, is the only origin this request may go to. An
 	// identity sets it to its target's origin, so its credential is never sent
 	// to another host, even one that is in scope.
@@ -595,6 +601,7 @@ func (c *Client) audit(ctx context.Context, r Request, at time.Time, ex model.Ex
 		Method:   ex.Request.Method,
 		URL:      ex.Request.URL,
 		Identity: r.Identity,
+		Source:   r.Source,
 		Cleanup:  isCleanup(ctx),
 		Reason:   ex.Err,
 	}

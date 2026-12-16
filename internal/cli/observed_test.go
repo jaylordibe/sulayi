@@ -51,7 +51,7 @@ func TestObservedRouteIsTemplatedAndStaysVerifiable(t *testing.T) {
 	har := `{"log":{"entries":[
 	 {"request":{"method":"GET","url":"` + srv.URL + `/api/orders/17?q=gift"}},
 	 {"request":{"method":"GET","url":"` + srv.URL + `/api/orders/18?q=wrap"}}]}}`
-	cfg := "apiVersion: sulayi/v1alpha1\ntarget:\n  baseURL: " + srv.URL + "\n" +
+	cfg := "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: " + srv.URL + "\n" +
 		"discovery:\n  probeWellKnownPaths: false\n  crawl: {enabled: false}\n"
 	for name, body := range map[string]string{"app.har": har, "sulayi.yaml": cfg} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {

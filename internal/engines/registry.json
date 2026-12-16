@@ -1,0 +1,177 @@
+{
+  "schema": "sulayi.engines/v1",
+  "engines": [
+    {
+      "id": "zap",
+      "title": "ZAP",
+      "upstream": "https://github.com/zaproxy/zaproxy",
+      "license": "Apache-2.0",
+      "image": "ghcr.io/zaproxy/zaproxy",
+      "network": "gateway",
+      "inputs": ["target"],
+      "resources": {"memory": "4g", "cpus": "2", "pids": 1024},
+      "versions": [
+        {
+          "version": "2.17.1",
+          "digest": "sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c",
+          "released": "2026-11-29",
+          "approved": "2026-12-16",
+          "integrity": "image index digest of ghcr.io/zaproxy/zaproxy:2.17.1 as served on 2026-12-16; upstream publishes no image signature"
+        }
+      ]
+    },
+    {
+      "id": "nuclei",
+      "title": "Nuclei",
+      "upstream": "https://github.com/projectdiscovery/nuclei",
+      "license": "MIT",
+      "image": "docker.io/projectdiscovery/nuclei",
+      "network": "gateway",
+      "inputs": ["target"],
+      "corpus": "nuclei-templates",
+      "resources": {"memory": "2g", "cpus": "2", "pids": 512},
+      "versions": [
+        {
+          "version": "3.11.1",
+          "digest": "sha256:582d5546902e67052097cb2d07296c642d50a1afc5e44623cb038845df9a32eb",
+          "released": "2026-08-08",
+          "approved": "2026-12-16",
+          "integrity": "image index digest of projectdiscovery/nuclei:v3.11.1 as served on 2026-12-16; upstream publishes checksums for binaries, not image signatures"
+        }
+      ]
+    },
+    {
+      "id": "opengrep",
+      "title": "opengrep",
+      "upstream": "https://github.com/opengrep/opengrep",
+      "license": "LGPL-2.1",
+      "image": "docker.io/library/debian",
+      "network": "none",
+      "inputs": ["source"],
+      "resources": {"memory": "4g", "cpus": "2", "pids": 512},
+      "versions": [
+        {
+          "version": "2.1.0",
+          "digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+          "released": "2026-11-25",
+          "approved": "2026-12-16",
+          "integrity": "opengrep publishes no image; its release binary runs read-only in debian:bookworm-slim (index digest as served on 2026-12-16). Binary checksums equal the GitHub release asset digests; the keyless cosign signature was not checked at approval",
+          "artifacts": {
+            "linux/amd64": {
+              "url": "https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86",
+              "sha256": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974"
+            },
+            "linux/arm64": {
+              "url": "https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_aarch64",
+              "sha256": "3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "semgrep",
+      "title": "Semgrep CE",
+      "upstream": "https://github.com/semgrep/semgrep",
+      "license": "LGPL-2.1",
+      "image": "docker.io/semgrep/semgrep",
+      "network": "none",
+      "inputs": ["source"],
+      "resources": {"memory": "4g", "cpus": "2", "pids": 512},
+      "versions": [
+        {
+          "version": "1.189.0",
+          "digest": "sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40",
+          "released": "2026-12-09",
+          "approved": "2026-12-16",
+          "integrity": "image index digest of semgrep/semgrep:1.189.0 as served on 2026-12-16; upstream publishes no image signature"
+        }
+      ]
+    },
+    {
+      "id": "trivy",
+      "title": "Trivy",
+      "upstream": "https://github.com/aquasecurity/trivy",
+      "license": "Apache-2.0",
+      "image": "docker.io/aquasec/trivy",
+      "network": "none",
+      "inputs": ["source"],
+      "corpus": "trivy-db",
+      "resources": {"memory": "4g", "cpus": "2", "pids": 512},
+      "versions": [
+        {
+          "version": "0.77.0",
+          "digest": "sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36",
+          "released": "2026-12-01",
+          "approved": "2026-12-16",
+          "integrity": "image index digest of aquasec/trivy:0.77.0 as served on 2026-12-16, identical on ghcr.io/aquasecurity/trivy; upstream signs release artefacts with Sigstore"
+        }
+      ]
+    },
+    {
+      "id": "gitleaks",
+      "title": "Gitleaks",
+      "upstream": "https://github.com/gitleaks/gitleaks",
+      "license": "MIT",
+      "image": "ghcr.io/gitleaks/gitleaks",
+      "network": "none",
+      "inputs": ["source"],
+      "resources": {"memory": "2g", "cpus": "2", "pids": 256},
+      "versions": [
+        {
+          "version": "8.30.1",
+          "digest": "sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f",
+          "released": "2026-03-21",
+          "approved": "2026-12-16",
+          "integrity": "image index digest of ghcr.io/gitleaks/gitleaks:v8.30.1 as served on 2026-12-16; upstream publishes no image signature"
+        }
+      ]
+    },
+    {
+      "id": "schemathesis",
+      "title": "Schemathesis",
+      "upstream": "https://github.com/schemathesis/schemathesis",
+      "license": "MIT",
+      "image": "docker.io/schemathesis/schemathesis",
+      "network": "gateway",
+      "inputs": ["target", "spec"],
+      "resources": {"memory": "2g", "cpus": "2", "pids": 512},
+      "versions": [
+        {
+          "version": "4.36.1",
+          "digest": "sha256:a7fcd4110283d101904d504e612dab7b9d31b6d749282e5d3922dd05d651d143",
+          "released": "2026-12-14",
+          "approved": "2026-12-16",
+          "integrity": "image index digest of schemathesis/schemathesis:v4.36.1 as served on 2026-12-16; upstream publishes no image signature"
+        }
+      ]
+    }
+  ],
+  "corpora": [
+    {
+      "id": "nuclei-templates",
+      "title": "Nuclei templates",
+      "upstream": "https://github.com/projectdiscovery/nuclei-templates",
+      "license": "MIT",
+      "kind": "archive",
+      "versions": [
+        {
+          "version": "10.5.4",
+          "url": "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v10.5.4.tar.gz",
+          "sha256": "403b5f3f23386ff59f044f374206125f75d8f777af844c53af12e498a8dc88e2",
+          "released": "2026-12-04",
+          "approved": "2026-12-16"
+        }
+      ]
+    },
+    {
+      "id": "trivy-db",
+      "title": "Trivy vulnerability database",
+      "upstream": "https://github.com/aquasecurity/trivy-db",
+      "license": "Apache-2.0 (code); the advisory data is from NVD and distribution feeds under their own terms, and Sulayi does not redistribute it",
+      "kind": "oci",
+      "source": "ghcr.io/aquasecurity/trivy-db:2",
+      "mediaType": "application/vnd.aquasec.trivy.db.layer.v1.tar+gzip"
+    }
+  ]
+}

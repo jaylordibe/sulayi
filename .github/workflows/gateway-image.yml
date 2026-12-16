@@ -1,0 +1,81 @@
+name: gateway image
+
+# Builds and publishes Sulayi's gateway image (ADR-0030) for the commit it runs
+# on, and prints the digest a release pins in internal/gateway/image.go.
+#
+# Manual only: a release runs it on the commit it is about to tag
+# (CONTRIBUTING.md, Releasing). Nothing pulls this image by tag. Sulayi runs
+# it only by the digest compiled into the binary, so publishing a new image
+# changes nothing for an existing release.
+#
+# The image is a single static Go binary on `scratch`. It is built with the
+# runner's own Docker CLI and buildx, so this job adds no third-party action to
+# the supply chain, and the build runs no step inside the image, so no
+# emulator is needed for the second architecture.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateway-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/sulayi-gateway
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@41dfa10bad2bb2ae585af6ee5bb4d7d973ad74ed # v5.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: build the gateway for each architecture
+        run: |
+          mkdir -p dist/gateway
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags '-s -w' \
+              -o dist/gateway/sulayi-gateway-$arch ./cmd/sulayi-gateway
+          done
+          cp cmd/sulayi-gateway/Dockerfile dist/gateway/Dockerfile
+
+      - name: publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx create --use --name sulayi-gateway
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.licenses=Apache-2.0 \
+            --tag "$IMAGE:sha-$GITHUB_SHA" \
+            --metadata-file metadata.json --push dist/gateway
+          docker logout ghcr.io
+          digest=$(jq -r '."containerimage.digest"' metadata.json)
+          case "$digest" in sha256:*) ;; *) echo "::error::no digest was recorded"; exit 1 ;; esac
+          echo "Pin this in internal/gateway/image.go:" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "var Image = \"$IMAGE@$digest\"" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: the published image runs, by digest, with no network
+        run: |
+          digest=$(jq -r '."containerimage.digest"' metadata.json)
+          # Alone, with no network and no gateway to join, the image's own
+          # isolation check must find nothing to reach: no interface but
+          # loopback, no address, no name, and no proxy.
+          docker run --rm --network none --read-only --user 65534:65534 \
+            "$IMAGE@$digest" probe > probe.json
+          jq -e '((.interfaces // []) | length == 0) and ((.reached // []) | length == 0)
+                 and (.resolved | not) and (.proxyReachable | not)' probe.json

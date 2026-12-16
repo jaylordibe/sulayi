@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 
@@ -34,10 +35,32 @@ func persistArtifacts(res engine.Result, run *store.Run, stdout, stderr io.Write
 	if err := writeSARIF(run, doc); err != nil {
 		return fail(ExitInternal, "%v", err)
 	}
+	for name, render := range map[string]func(io.Writer, report.Document) error{
+		"report.md": report.WriteMarkdown, "report.html": report.WriteHTML,
+	} {
+		var buf bytes.Buffer
+		if err := render(&buf, doc); err != nil {
+			return fail(ExitInternal, "%v", err)
+		}
+		if err := run.WriteFile(name, buf.Bytes()); err != nil {
+			return fail(ExitInternal, "%v", err)
+		}
+	}
 
 	fmt.Fprintln(stdout, report.Summary(doc))
 	fmt.Fprintf(stdout, "  report:   %s\n", run.Path("report.json"))
 	fmt.Fprintf(stdout, "  sarif:    %s\n", run.Path("report.sarif"))
+	fmt.Fprintf(stdout, "  html:     %s\n", run.Path("report.html"))
+	if res.BaselineRunID != "" {
+		var known int
+		for _, f := range res.Findings {
+			if f.InBaseline {
+				known++
+			}
+		}
+		fmt.Fprintf(stdout, "  baseline: run %s; %d of %d finding(s) already reported there\n",
+			res.BaselineRunID, known, len(res.Findings))
+	}
 
 	// Incomplete cleanup is repeated on stderr: it is the part of this run that
 	// may need somebody to act on the target, and stderr is what survives a
@@ -89,6 +112,9 @@ func policyFailures(res engine.Result, pol config.Policy) []string {
 	var out []string
 	for _, f := range res.Findings {
 		var threshold string
+		if f.InBaseline {
+			continue
+		}
 		switch f.State {
 		case model.StateConfirmed:
 			threshold = pol.FailOnConfirmed

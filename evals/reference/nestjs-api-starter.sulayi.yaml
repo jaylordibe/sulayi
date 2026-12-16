@@ -12,7 +12,7 @@
 # "manage all" reaches every record by design, so it is not probed), and all of
 # them are deleted afterwards. The user is compared with the admin on the
 # administrative reads.
-apiVersion: sulayi/v1alpha1
+apiVersion: sulayi/v1alpha2
 target:
   baseURL: http://127.0.0.1:3000
 discovery:

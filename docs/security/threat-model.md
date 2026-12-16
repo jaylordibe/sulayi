@@ -797,76 +797,29 @@ audited.
 
 ### T-19 External scanning engines
 
+> **Superseded in part by T-29 (ADR-0030).** Engines no longer run as host binaries: the
+> process-supervision, environment, version-probe and `Offline` controls below, and the tests
+> cited for them, were removed with that model. What remains true here — results enter as
+> observed, scales are preserved, a failed engine never removes a class, Nuclei's template
+> hardening — is kept and re-tested in `internal/scanner/fake_test.go`,
+> `evals/engine_test.go` and the adapters' own tests. T-29 is the current account.
+
 M4 runs three third-party programs — Nuclei, ZAP, Semgrep/opengrep — against a
 target somebody operates, from a machine holding this tool's credentials. Each is
 untrusted in three separate ways: the binary itself, the corpus it executes, and
 the output it produces.
 
-**Status since S0: an engine that opens its own network connections is not run,
-in any profile.** Nuclei and ZAP make connections Sulayi's scope enforcement
-cannot see — no URL gate, no dial-time address check, no redirect policy, no
-request budget, no request log — so running them would be a security tool
-bypassing the boundary it exists to keep. They are refused before the binary is
-probed or started, recorded as a blocked ledger row with the reason, their
-classes stay unassessed, and the terminal says coverage was reduced. `doctor`
-reports them as blocked without executing them. Only an integration declared
-`Offline` (the source scanner, which reads local files) runs. This is a temporary
-limitation until a verified outbound-destination control exists, not a removal;
-the integrations below are kept and their argument vectors are still checked
-against real binaries by the manual integration job. **TESTED**
-(`scanner.TestNetworkEnginesAreRefusedInEveryProfile`, which builds a binary that
-records being started and asserts it never was, in every profile and ZAP mode;
-`scanner.TestOnlyOfflineEnginesAreDeclaredOffline`;
-`cli.TestEnabledNetworkEngineIsBlockedAndTheTerminalSaysCoverageWasReduced`).
-
-The controls below describe the integrations as built. Where one is about network
-behaviour, it applies only once an engine is permitted to run again.
-
-**The process is contained.** All three share the supervisor built for framework
-adapters, so there is one implementation of every guarantee rather than three.
-
-- Explicit argument vector, never a shell. A target URL containing `;`, `$()`,
-  a backtick or a newline is one argument and stays data. **TESTED**
-  (`scanner.TestHostileArgumentsStayData`, which asserts no shell interpretation
-  *and* that each hostile value arrived intact as a single argument).
-- **Its own process group**, so cancellation reaches descendants. This is the
-  concrete ZAP-and-Chromium case: an engine that starts a JVM or a browser must
-  not leave one running. **TESTED**
-  (`scanner.TestDescendantsAreKilledWithTheEngine`, which spawns a grandchild
-  that keeps touching a file and asserts it stops).
-- `WaitDelay`, so a child holding a pipe open cannot block the assessment
-  indefinitely. **TESTED** (`scanner.TestHungPipeDoesNotBlockForever`).
-- *(Sulayi's own HTTP client, not the engines — which is why S0 blocks them.)*
-  Every resolved address is scope-checked before any dial, and the request is
-  refused entirely if any one of them is denied. Connection attempts then proceed
-  through the authorized addresses in turn, sequentially rather than raced, so a
-  name that resolves to more addresses than the target listens on is reachable
-  without the URL gate and the address gate ever separating. **TESTED**
-  (`httpx.TestDialFallsBackToTheNextAuthorizedAddress`,
-  `httpx.TestFallbackNeverReachesAnUnauthorizedAddress`).
-- Both pipes drained concurrently and bounded. Draining one to completion first
-  deadlocks the moment the other fills, which a hostile engine can arrange.
-  **TESTED** (`scanner.TestEngineFailuresAreExplicit`).
-- Version probes run in their own scratch directory, removed afterwards. An engine
-  given no `HOME` — which is what "built from nothing" means — falls back to its
-  working directory, so a probe with no directory of its own writes into whatever
-  directory the operator ran `sulayi` from. **TESTED**
-  (`scanner.TestVersionProbeDoesNotRunInTheWorkingDirectory`).
-- A private temporary workspace per run, mode 0700, removed afterwards. ZAP is
-  additionally given a private home inside it, so a scan cannot accumulate state
-  in the operator's home directory or inherit it from a previous run. **TESTED**
-  (`scanner.TestWorkspaceIsRemoved`, `zap.TestInvocationIsolatesZAPState`).
-
-**The environment is built from nothing.** This is the sharpest risk in M4: an
-engine runs against the very target this tool authenticates to, so an inherited
-environment hands it the credentials.
-
-- Nothing is inherited — not `PATH`, not `HOME`. An engine declares the variables
-  it genuinely needs (`JAVA_HOME`, `PATH` and `TMPDIR` for ZAP's JVM launcher;
-  nothing at all for Nuclei) and gets those and no more.
-- This tool's identity credentials are refused **even when an operator names them
-  in `passEnv`**. **TESTED** (`scanner.TestEngineEnvironmentIsBuiltFromNothing`,
-  which asserts from the engine's own view of its environment).
+**The process controls this section described are T-29's now.** Engines are no longer
+host programs: the refusal of network engines, the process-group, pipe, version-probe and
+environment controls, and the tests cited for them, were removed with that model. Their
+replacements — a digest-pinned container with no network, a read-only root, resource
+limits, no inherited environment and no registry login, and the gateway as the only route
+to a target — are stated and tested under T-29. **TESTED**
+(`container.TestAContainerHasNoNetworkUnlessItJoinsAGateway`,
+`container.TestHostileMountsAndEnvironmentAreRefused`,
+`container.TestEngineArgumentsCannotBecomeClientFlags`,
+`scanner.TestATargetFacingEngineIsNeverStartedWithoutTheGateway`,
+`scanner.TestWorkspaceIsRemoved`).
 
 **Corpora are a supply chain.**
 
@@ -889,17 +842,18 @@ environment hands it the credentials.
   (`nuclei.TestTheSignatureClaimReflectsHowTheRunWasConfigured`,
   `nuclei.TestAPartlySignedCorpusRecordsWhatWillNotRun`).
 - Neither Nuclei nor the static analyser is allowed to fetch its own corpus.
-  Nuclei refuses to run without a template directory; the static analyser refuses
-  a registry identifier such as `p/default` or `auto`. A corpus that changes
-  overnight makes two runs incomparable, and fetching one is an unannounced
-  network call that, for Semgrep, also enables telemetry. **TESTED**
-  (`nuclei.TestInvocationRefusesToRunWithoutAnExplicitCorpus`,
+  Without an operator's directory, Nuclei runs the template archive the registry pins,
+  verified at install; the static analyser refuses a registry identifier such as
+  `p/default` or `auto`. A corpus that changes overnight makes two runs incomparable,
+  and fetching one is an unannounced network call that, for Semgrep, also enables
+  telemetry. **TESTED** (`nuclei.TestTheDefaultCorpusIsThePinnedArchive`,
   `sast.TestRegistryRuleSourcesAreRefused`).
 - Corpus provenance is recorded, pinned to a commit where the directory is a git
   checkout and reported as unpinned where it is not. **TESTED**
   (`nuclei.TestTemplateProvenanceRecordsAPinWhenThereIsOne`).
-- **No engine is ever installed.** No download, no package manager, no Docker
-  pull. `doctor` reports absence; a scan reports it as blocked.
+- **No engine is installed during an assessment.** `sulayi engines install` is the only
+  path, and only for a version the registry approves (T-29). `doctor` reports absence; a
+  scan reports an absent engine as unavailable, or blocked when it was required.
 
 **Network behaviour is constrained where it can be, and disclosed where it
 cannot.**
@@ -973,7 +927,7 @@ to a report that then reads as green.
 - Missing binary, crash, non-zero exit with no results, timeout, cancellation,
   output flood, malformed document and profile refusal all produce a blocked
   ledger row whose text says what was lost. **TESTED**
-  (`scanner.TestMissingEngineIsBlockedNotClean`, `TestEngineFailuresAreExplicit`,
+  (`scanner.TestAnAbsentEngineIsNeverClean`, `TestEngineFailuresAreExplicit`,
   `evals.TestM4_EngineFailureDoesNotMakeTheReportCleaner`).
 - Truncated output is **refused rather than parsed**: a shorter document reports
   fewer findings than the engine produced.
@@ -1594,6 +1548,149 @@ Sulayi relies on Chrome's sandbox for what a renderer exploit could do locally.
 On Windows a grandchild process outliving the browser is the same platform
 limitation recorded for adapters.
 
+### T-29 Engines in containers, the gateway and engine installation
+
+ADR-0030 lets Nuclei, ZAP, Schemathesis, opengrep, Trivy and Gitleaks run again, as pinned
+container images with no network of their own. What changes is who could reach what, and where
+an executable comes from. Each control below moves to **TESTED** only with the test named.
+
+- **An engine has no route out.** Every engine container runs with `--network none`; a network
+  engine shares only the loopback of a gateway container whose sole channel is its standard
+  input and output to Sulayi. A stand-in engine in the gateway's namespace fetches over HTTP and
+  HTTPS through Sulayi, and fails to reach a host canary by the runtime's host aliases and bridge
+  gateways and to resolve a name, while a control container with ordinary networking reaches the
+  same canary. **TESTED** by `gateway.TestLiveIsolation`, which is opt-in (it needs a container
+  runtime) and passed on Docker Desktop for macOS (Docker 29.10.1); Docker Engine on Linux and
+  Podman have not been run. On every run that uses the gateway, a probe in its namespace must
+  find no interface but loopback, reach none of those addresses, resolve nothing and reach the
+  gateway, or the gateway is stopped and every target-facing engine is unavailable with the
+  reason — **TESTED** by `gateway.TestAGatewayWhoseIsolationIsNotShownIsStopped`. The probe
+  contacts nothing beyond the machine even when isolation has failed. An engine that reads only
+  local input relies on `--network none` alone; the probe demonstrates that mode on the runtime
+  in use only when a gateway runs. The network is chosen by the runner, never the engine, a
+  target-facing engine with no gateway is not started, and the gateway is started only for one
+  that will run — **TESTED** by `TestATargetFacingEngineIsNeverStartedWithoutTheGateway`,
+  `TestTheGatewayIsStartedOnlyForAnEngineThatWillRun`, `TestAnOfflineEngineNeverStartsTheGateway`,
+  `TestTheRunnerOwnsImageNetworkAndLimits` and `TestAContainerHasNoNetworkUnlessItJoinsAGateway`.
+- **Every relayed request goes through `httpx.Client.Do`.** The gateway's only way to send is
+  the function it is given, which `sulayi attack` builds from its one client, so scope, origin
+  binding, the profile guard, budget, pacing, redirect policy and `requests.jsonl` apply to engine
+  traffic as to a native check. What Sulayi refuses or does not send is answered by the gateway
+  (403 refused, 503 not sent, 502 or 504 otherwise, marked `X-Sulayi-Gateway`), never forwarded
+  another way. Inside a tunnel, the CONNECT target decides the destination: a Host header, or a
+  request line in absolute or opaque form, cannot name another host or port.
+  **TESTED** by `TestAnEngineRequestIsSentOnlyThroughSulayisClientWithoutItsCredentials`,
+  `TestWhatSulayiDoesNotSendIsAnsweredByTheGateway` and
+  `TestTheTunnelNotTheHostHeaderDecidesTheDestination`; scope and the guard by `httpx`'s own
+  tests. A live run of Nuclei through the gateway logged each of its requests in `requests.jsonl`;
+  the log does not yet say which engine sent a request.
+- **Engines cannot starve the native checks or escape the operator's rules.** External engines
+  together send at most half of `maxRequests`; one whose requests stopped being sent is partial
+  and claims nothing. Each request is logged with the engine that sent it. The state-changing
+  operations an operator lists are registered with the guard before any engine runs, and no
+  fixture grant exists yet while engines run, so an engine cannot spend one. **TESTED** by
+  `cli.TestEnginesUseHalfTheBudgetAndTheirRequestsAreAttributed` and
+  `scanner.TestAnEngineWhoseRequestsRanOutIsPartial`.
+- **ZAP's passive mode does not attack.** Its plan has no active-scan job, its spider neither
+  submits nor posts forms, and a target URL cannot add a job to the plan. **TESTED** by
+  `zap.TestThePassivePlanHasNoActiveScan` and `zap.TestZAPGoesThroughTheGatewayAndTheTargetStaysData`.
+- **The engine never holds a credential.** The gateway removes `Authorization`, `Cookie`,
+  `Proxy-Authorization` and any configured credential header from what an engine sends, with
+  hop-by-hop headers and those a `Connection` header names. In this build every gateway sends as
+  the anonymous identity; binding one to a signed-in identity, which attaches that identity's
+  credential, comes with authenticated engine scans. No credential appears in an engine's
+  arguments, environment or mounts. **TESTED** for removal by
+  `TestAnEngineRequestIsSentOnlyThroughSulayisClientWithoutItsCredentials`.
+- **The interception CA lives for one run.** Its key is generated in memory in the Sulayi
+  process and never written anywhere; the gateway container never holds it. Only its certificate
+  is written, into the engine's private working directory, which is removed after the engine
+  runs. An engine that does not trust it cannot be fooled into accepting the gateway's
+  certificate as a public one. **TESTED** by `TestHTTPSIsTerminatedWithTheRunsOwnAuthority`, and by
+  `TestATargetFacingEngineIsNeverStartedWithoutTheGateway`, which checks that the certificate
+  reaches the engine's directory.
+- **The gateway stream is hostile input.** A frame longer than 32 KiB is refused before
+  anything is allocated for it, and ends the gateway (**TESTED** by `TestAnOversizedFrameIsRefused`).
+  At most 64 streams are open at once; a stream is opened only when the gateway announces it,
+  and a frame for one that is not open is dropped. Request bodies over 4 MiB are refused
+  (**TESTED** by `TestAnOversizedBodyIsNotRelayed`), headers are bounded at 64 KiB, and what is not
+  well-formed HTTP is answered by Go's server without reaching the client. The gateway image is
+  one static binary with no shell, run read-only as `nobody` with no capabilities.
+- **Only approved images run, and only by digest.** The registry is embedded in the binary and
+  never fetched; it names no operator-changeable command; an image is pulled and run as
+  `name@sha256:…`, so the runtime verifies content addressing. Upstream signatures are checked
+  when a version is approved and recorded beside the digest. **TESTED** by
+  `TestOnlyDigestPinnedImagesRun`, `TestTheRegistryRefusesWhatCannotBeVerified` and
+  `TestEngineArgumentsCannotBecomeClientFlags`. A downloaded artefact or archive is kept only
+  on a matching sha256 and re-verified before every run (`TestADownloadIsKeptOnlyWhenItsChecksumMatches`;
+  a tampered opengrep binary was observed to block the engine in a live run). A database is
+  verified against its registry digest when fetched, not before every run. opengrep's upstream
+  signature was not checked when it was approved; its sha256 equals the release's published
+  digest.
+- **Nothing is installed or updated during an assessment.** An absent or unapproved image makes
+  the engine unavailable; only `sulayi engines install|update|use` pulls. **TESTED** by
+  `TestAnAbsentEngineIsNeverClean`: the runner resolves only what is installed and pulls nothing.
+- **Registry logins are not used.** The container runtime runs with an empty client
+  configuration directory, so stored registry credentials are never read or sent. **TESTED** for
+  Docker by `TestTheClientNeverSeesTheOperatorsRegistryLogins`. Podman is given an empty
+  `REGISTRY_AUTH_FILE`; whether a credential helper named in the operator's `registries.conf`
+  is still consulted is unverified, and at most would send their own login to that registry.
+- **Mounts are read-only and minimal.** The source root, and Schemathesis's OpenAPI document,
+  are mounted read-only; the engine writes only to its own
+  temporary output directory, whose contents are bounded and parsed as untrusted (T-05). Only
+  regular files and directories can be mounted, never a socket or `/`. **TESTED** by
+  `TestTheContainerOnlyReads`, `TestInvocationIsOfflineAndReadOnly`,
+  `TestHostileMountsAndEnvironmentAreRefused` and `TestSocketsAndTheRootAreNeverMounted`.
+- **Containers are confined in resources and lifetime.** Memory, CPU and process limits from
+  the registry; `--rm`; named per run and removed on completion, failure or interrupt; a
+  container that cannot be removed is reported by name. **TESTED** by
+  `TestEveryContainerIsConfined` and `TestTheRunnerOwnsImageNetworkAndLimits`.
+- **The engines directory decides what runs.** It must be owned by the operator and not
+  writable by others, and every value in its state file must have the shape Sulayi writes.
+  **TESTED** by `TestASharedEnginesDirectoryIsRefused` and
+  `TestStateValuesThatAreNotDigestsOrVersionsAreRefused`.
+
+- **What an engine leaves in its workspace is read as untrusted.** The workspace is writable
+  by the container, so a report file is read only as a regular file, without following a
+  link, without blocking on a FIFO, and no larger than an engine's standard output may be;
+  anything else blocks the engine. **TESTED** by
+  `scanner.TestEngineOutputIsReadOnlyAsABoundedRegularFile`.
+
+**Residual risk.** A compromised image runs with no network, no credential and a read-only
+view of its mounts; it can return misleading results, which enter as observations and never as
+findings. The container runtime itself is trusted. A rule needing a protocol the gateway does
+not relay fails inside the engine and its class is reported as not assessed.
+
+### T-30 Reports that render target text, and TLS handshakes
+
+**Threat.** The Markdown and HTML reports quote what a target and an engine said; rendered
+in a code-review tool or a browser, that text could become a link, an image that calls
+home, or a script. The transport-security check opens TLS connections, a second way
+Sulayi's client reaches the network beside an HTTP request.
+
+- **Target text is inert in every rendering.** Markdown escapes every character that forms
+  a link, image, emphasis, code span, heading, table break or raw HTML; the HTML report is
+  produced by `html/template`, carries no script and no external resource, and declares a
+  content security policy of `default-src 'none'`. **TESTED** by
+  `report.TestTheMarkdownReportKeepsTargetTextInert` and
+  `report.TestTheHTMLReportIsSelfContainedAndEscaped`.
+- **A handshake that did not finish proves nothing.** Only the server's TLS answer — an
+  alert, or a version or cipher it would not agree to — counts as a refusal; a timeout, a
+  reset or a closed connection leaves the check blocked, never a finding. **TESTED** by
+  `httpx.TestAStalledHandshakeIsAnErrorNotARefusal`.
+- **A handshake is gated as a request is**, inside `httpx.Client`: an https origin only,
+  scope on the URL and on every resolved address, the target's health, the budget, pacing
+  and the request log, where it appears with method `TLS`. It completes the handshake and
+  closes the connection without sending a request. **TESTED** by
+  `httpx.TestAHandshakeIsGatedLoggedAndSendsNothing` and
+  `httpx.TestAHandshakeOutsideScopeIsNotMade`.
+- **A baseline excuses only what it names, where it was accepted.** A finding is excused from
+  the policy only when a report of the same format version, from a run against the same
+  origin, holds the same finding id at the same or a higher state and severity; a suspicion
+  accepted then does not excuse a confirmation now. Every other finding still fails the run,
+  and an excused one is still reported. A file that is not such a report, or whose run id is
+  not one Sulayi writes, is refused before anything is sent. **TESTED** by `cli.TestABaselineFindingDoesNotFailTheRunAndANewOneDoes` and
+  `cli.TestABaselineThatCannotBeComparedIsRefused`.
+
 ## 3. Residual risk accepted at this stage
 
 Stated plainly rather than left for a reader to discover.
@@ -1607,8 +1704,8 @@ Stated plainly rather than left for a reader to discover.
 - **The headless browser executes the target's JavaScript** inside Chrome's own sandbox.
   Its network is Sulayi's (T-28), but a renderer exploit chained with a sandbox escape
   would run on the operator's machine. It is off unless enabled for that reason.
-- **No sandboxing of external engines** beyond process isolation. Today the mitigation is
-  that no engine integration exists at all.
+- **External engines trust their container runtime.** Isolation is the runtime's network
+  namespace (T-29); a runtime or kernel escape is outside what Sulayi can contain.
 - **`INDETERMINATE` outcomes are reported but not automatically re-tried.**
 - **No signing of release artefacts.** Required before any binary distribution.
 - **A WAF or intermediary in front of the target can produce false negatives.** Sulayi
