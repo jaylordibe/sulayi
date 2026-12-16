@@ -149,7 +149,7 @@ compare against. [Add identities](#identities) and the same defect can be confir
 | Transport security: deprecated TLS versions, and a certificate that does not verify or is expiring | Implemented — tested against local TLS servers |
 | Framework adapters for Laravel and NestJS (static source reading) | Implemented |
 | Undocumented surface hints from `Link`, `robots.txt` and the app's own JavaScript | Implemented (recorded, not tested) |
-| External engines as digest-pinned containers, installed only on request: Trivy, Gitleaks, opengrep/Semgrep with your rules | Implemented — Trivy, Gitleaks and opengrep run against their pinned images; Semgrep's image not yet run |
+| External engines as digest-pinned containers, installed only on request: Trivy, Gitleaks, opengrep/Semgrep with your rules | Implemented — Trivy, Gitleaks, opengrep and Semgrep CE run against their pinned images |
 | Nuclei, ZAP and Schemathesis through Sulayi's gateway, so their requests obey scope, the profile and the budget | All three run live through the gateway against crAPI: Nuclei, ZAP passive and active, and Schemathesis |
 | Signing in through the app's own login: bearer token or cookie session (with CSRF), `--env` credentials files, roles, bounded re-authentication | Implemented — bearer logins are run against the Laravel Passport and NestJS JWT reference starters by the reference workflow; cookie sessions and CSRF are tested on local fixtures only |
 | Testing across accounts and roles from records Sulayi creates and deletes itself, against declared ownership and role rules | Implemented — validated on both reference starters, and confirmed every planted cross-owner and cross-role defect it reached on crAPI and Juice Shop |
@@ -463,7 +463,7 @@ it did not test.
 
 ## Status
 
-Sulayi is pre-1.0; the latest release is [v0.3.0](docs/releases/v0.3.0.md). Output schemas may change.
+Sulayi is pre-1.0; the latest release is [v0.4.0](docs/releases/v0.4.0.md). Output schemas may change.
 
 - **Evidence so far:** paired vulnerable and secure fixtures in the evaluation harness, two
   reference applications assessed in a weekly CI workflow, and a measurement against

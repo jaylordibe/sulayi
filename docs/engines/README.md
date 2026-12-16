@@ -92,9 +92,9 @@ as blocked rather than unavailable.
 | ZAP active | 2.17.1 | the gateway | `aggressive` | ZAP's active scanner, which sends attack payloads |
 | Schemathesis | 4.36.1 | the gateway, `discovery.openAPIFile` | `standard` | server errors and accepted invalid input, per documented operation |
 
-A release build carries the gateway's image digest. A development build has one only if
-it was built with `make gateway-image` first; without it, the engines that send requests
-are unavailable and `sulayi doctor` says so.
+Sulayi carries the gateway's image pinned by digest, the one its release published;
+installing or updating Nuclei, ZAP or Schemathesis pulls it, and `sulayi doctor` shows it. `make gateway-image build` replaces it with a gateway built from your
+checkout, for development.
 
 ## Nuclei
 

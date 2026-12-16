@@ -10,8 +10,8 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.0.
 # The gateway image a target-facing engine reaches the target through
 # (ADR-0030). A release sets it to the published image pinned by digest; a
 # development build uses the id `make gateway-image` wrote, if any. Empty
-# keeps the image pinned in internal/gateway/image.go, which is empty until a
-# release pins one; without either, Nuclei, ZAP and Schemathesis are unavailable.
+# keeps the image pinned in internal/gateway/image.go, the one the last release
+# published.
 # Both are expanded when the build runs, so `make gateway-image build` works.
 GATEWAY_IMAGE ?= $(shell cat $(DIST)/gateway-image.id 2>/dev/null)
 LDFLAGS = -s -w -X github.com/jaylordibe/sulayi/internal/cli.Version=$(VERSION) \
