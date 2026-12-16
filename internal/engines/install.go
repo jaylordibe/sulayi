@@ -79,7 +79,7 @@ func checkPrivate(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("the engines directory %s is not a directory", dir)
 	}
-	if info.Mode().Perm()&0o022 != 0 {
+	if writableByOthers(info) {
 		return fmt.Errorf("the engines directory %s can be written by other users; what is installed "+
 			"there decides what runs, so it must be private (chmod 700)", dir)
 	}

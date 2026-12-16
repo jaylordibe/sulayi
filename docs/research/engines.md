@@ -27,8 +27,10 @@ Notes that shaped the integrations:
   framework's `import` job accepts HAR with `sendRequests` defaulting to false; that route was
   dropped for a spider through the gateway (ADR-0030), because the HAR Sulayi could export holds
   little. The plan's spider has `processForm` and `postForm` off and no `activeScan` job runs in
-  passive mode. The plan has not yet been run against the pinned image. Whether ZAP's upstream HTTP proxy covers every connection is not
-  documented (UNKNOWN); under ADR-0030 a connection that bypasses it fails rather than leaks.
+  passive mode. The plan runs against the pinned image, passive and active, live through the gateway
+  ([measurement entry 4](../evaluation/mvp-measurement.md)). Whether ZAP's upstream HTTP proxy
+  covers every connection is not documented (UNKNOWN); under ADR-0030 a connection that bypasses
+  it fails rather than leaks.
 - **Nuclei** sends to its first answering `-proxy`; `-proxy-internal` extends that to its own
   internal requests. Whether `dns`, `network` and `ssl` templates honour the proxy is UNKNOWN;
   in the gateway they cannot reach anything, and their classes stay unassessed.
@@ -49,12 +51,12 @@ Notes that shaped the integrations:
 | ProjectDiscovery httpx | Rejected | Duplicates `httpx.Client` probing |
 | Playwright | Rejected | The CDP browser (ADR-0026) covers discovery without Node or a browser download |
 | RESTler | Rejected | No GitHub releases, no commit since 2026-02-13, telemetry to Microsoft on by default, .NET and Python runtime |
-| OSV-Scanner | Deferred | Apache-2.0, SLSA3 provenance, a true offline mode — but it overlaps Trivy's dependency scanning. The benchmark compares the two; the loser is not integrated |
+| OSV-Scanner | Deferred | Apache-2.0, SLSA3 provenance, a true offline mode — but it overlaps Trivy's dependency scanning. Not integrated: a comparison of the two on the same lockfiles decides whether it replaces Trivy for dependencies, and has not been run |
 | OWASP Dependency-Check | Rejected | JVM, network data feeds by default, overlaps Trivy. Canonical repository moved to `dependency-check/DependencyCheck` |
 | Checkov | Rejected | Overlaps Trivy's infrastructure scanning; fetches platform policy metadata by default |
 | SSLyze | Rejected | AGPL-3.0; Python |
 | testssl.sh | Deferred | GPL-2.0, invoked only, acceptable — but a TLS scanner needs a raw TCP path out of the sandbox, not an HTTP proxy. A native TLS observation (protocol versions, certificate, HSTS) covers local and staging targets; legacy cipher suites are documented as not assessed |
-| Semgrep CE | Kept as an alternative | The existing integration stays; its argument vector is still unexercised |
+| Semgrep CE | Kept as an alternative | The existing integration stays; it runs against its pinned image, with telemetry and the version check off |
 
 ## Rule corpora
 

@@ -222,7 +222,7 @@ const (
 )
 
 // isLocalPath reports whether a rule source is a filesystem path rather than a
-// registry identifier such as "p/default", "r/..." or "auto".
+// registry identifier such as "p/default", "r/..." or "auto". // sulayi:refuses-registry
 func isLocalPath(v string) bool {
 	if v == "" || strings.Contains(v, "://") || v == "auto" {
 		return false

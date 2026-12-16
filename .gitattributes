@@ -1,0 +1,4 @@
+# Text is checked out with LF on every platform: tests compare generated
+# documents and parse example files byte for byte, and Windows runners
+# would otherwise check them out with CRLF.
+* text=auto eol=lf

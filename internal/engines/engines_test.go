@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -255,6 +256,15 @@ func TestStateValuesThatAreNotDigestsOrVersionsAreRefused(t *testing.T) {
 // What is installed decides what runs: a directory others can write to is refused.
 func TestASharedEnginesDirectoryIsRefused(t *testing.T) {
 	dir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		// Mode bits mean nothing there (owner_other.go); a private
+		// directory must still be accepted.
+		t.Setenv("SULAYI_ENGINES_DIR", dir)
+		if _, err := DefaultHome(); err != nil {
+			t.Errorf("an engines directory was refused on Windows: %v", err)
+		}
+		return
+	}
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}

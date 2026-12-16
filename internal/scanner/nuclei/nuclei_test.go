@@ -204,7 +204,13 @@ func TestInvocationIsHardened(t *testing.T) {
 			t.Errorf("Nuclei was given %s", k)
 		}
 	}
-	if !strings.Contains(inv.Provenance.RuleSource, dir) {
+	// The recorded path is the resolved one: on Windows a temporary
+	// directory's short (8.3) name resolves to its long one.
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(inv.Provenance.RuleSource, dir) && !strings.Contains(inv.Provenance.RuleSource, resolved) {
 		t.Errorf("the template source was not recorded: %q", inv.Provenance.RuleSource)
 	}
 }

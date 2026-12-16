@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -189,6 +190,9 @@ func TestTheClientNeverSeesTheOperatorsRegistryLogins(t *testing.T) {
 // A socket — the runtime's own above all — and the root directory never reach
 // an engine: a read-only bind does not stop connect().
 func TestSocketsAndTheRootAreNeverMounted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("engines run in Linux containers; this test needs a Unix socket path under /tmp")
+	}
 	dir, err := os.MkdirTemp("/tmp", "sk") // short: socket paths are length-limited
 	if err != nil {
 		t.Fatal(err)
