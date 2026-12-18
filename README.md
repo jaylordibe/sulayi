@@ -6,6 +6,8 @@
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
+**Sulayi — one CLI. Multiple proven security engines. Unified, verifiable results.**
+
 **Sulayi is a local-first penetration testing tool for applications you own.** Point it at
 your running app, give it test accounts, and it attacks the app the way an outsider would
 — then reports only what it could verify, and states plainly what it did not test.
@@ -19,10 +21,11 @@ its own safety rules in code: scope, impact, request budgets and an audit log of
 request it sends.
 
 > [!IMPORTANT]
-> **Sulayi is early-stage (v0.x, pre-1.0).** It tests authentication, object-level and
-> function-level authorization across your test accounts and roles, and injection and
-> misconfiguration in GET parameters, on applications with or without an OpenAPI
-> document. Request bodies are not tested yet. See [Status](#status).
+> **What Sulayi 1.0 tests natively:** authentication, object-level and function-level
+> authorization across your test accounts and roles, and injection and misconfiguration in
+> GET parameters, on applications with or without an OpenAPI document. Injection in request
+> bodies is not tested. External engines add what they observe, kept apart from what Sulayi
+> confirmed. See [Status](#status).
 
 ---
 
@@ -155,7 +158,7 @@ compare against. [Add identities](#identities) and the same defect can be confir
 | Signing in through the app's own login: bearer token or cookie session (with CSRF), `--env` credentials files, roles, bounded re-authentication | Implemented — bearer logins are run against the Laravel Passport and NestJS JWT reference starters by the reference workflow; cookie sessions and CSRF are tested on local fixtures only |
 | Testing across accounts and roles from records Sulayi creates and deletes itself, against declared ownership and role rules | Implemented — validated on both reference starters, and confirmed every planted cross-owner and cross-role defect it reached on crAPI and Juice Shop |
 | Testing applications without an OpenAPI document: framework adapters, browser recordings (HAR, discovery only) and a bounded same-origin crawler, with a declared access policy as the oracle | Implemented — the crawler reads server-rendered links only |
-| A headless browser for single-page applications, with no network of its own: every request a page makes goes through Sulayi's client, and none that changes state is sent | Implemented, off by default — negative tests against a real Chrome; not yet measured on Juice Shop |
+| A headless browser for single-page applications, with no network of its own: every request a page makes goes through Sulayi's client, and none that changes state is sent | Implemented, off by default — negative tests against a real Chrome on every CI platform; on Juice Shop it reached three more planted entries and confirmed none of them ([entry 3](docs/evaluation/mvp-measurement.md)) |
 | Injection and misconfiguration checks: boolean SQL injection, reflected XSS, template injection, open redirect, credentialed CORS, stack-trace disclosure — GET query and path parameters only | Implemented — validated on paired local fixtures |
 | `sulayi report` and `sulayi verify <finding>`: re-running one finding from its recipe, with fresh sign-ins, as a new linked run | Implemented — validated on local fixtures; reproduced crAPI findings from their recipes |
 
@@ -167,6 +170,7 @@ compare against. [Add identities](#identities) and the same defect can be confir
 sulayi attack <url>        # assess an application
 sulayi report              # print a run's findings with their refs
 sulayi verify <finding>    # re-run one finding's check to see whether it is fixed
+sulayi engines             # list, install, verify, update and roll back external engines
 sulayi init                # write a commented sulayi.yaml
 sulayi doctor              # what is installed, configured and blocked; changes nothing
 sulayi version             # version, Go toolchain and platform
@@ -184,6 +188,7 @@ sulayi version             # version, Go toolchain and platform
 | `-o, --output <dir>` | run output directory (default `.sulayi`) |
 | `--env <file>` | credentials file of `NAME=value` lines; only names `sulayi.yaml` references are read |
 | `--har <file>` | browser recording used only to find routes; nothing in it is replayed or stored |
+| `--baseline <file>` | `report.json` of an accepted earlier run; findings it already had do not fail the policy ([Sulayi in CI](docs/ci.md)) |
 | `--yes` | confirm `aggressive` where there is no terminal; changes nothing else |
 
 ### Exit codes
@@ -191,7 +196,7 @@ sulayi version             # version, Go toolchain and platform
 | Code | Meaning |
 |---|---|
 | `0` | ran; no policy threshold exceeded |
-| `1` | findings exceeded the configured policy |
+| `1` | findings exceeded the configured policy, even if the run also stopped early |
 | `2` | invalid command line or configuration; nothing ran |
 | `3` | executed no checks — establishes nothing |
 | `4` | could not complete: target unreachable, interrupted, out of time or out of requests |
@@ -205,8 +210,8 @@ confirmed, and a gate that passed a real authentication bypass would be worse th
 
 ## Configuration
 
-Run `sulayi init` for a fully commented `sulayi.yaml`, or start from
-[`sulayi.example.yaml`](sulayi.example.yaml). Everything is optional except the target.
+Run `sulayi init` for a short commented `sulayi.yaml`; [`sulayi.example.yaml`](sulayi.example.yaml)
+shows every section. Everything is optional except the target.
 
 ### Identities
 
@@ -464,7 +469,9 @@ it did not test.
 
 ## Status
 
-Sulayi is pre-1.0; the latest release is [v0.4.0](docs/releases/v0.4.0.md). Output schemas may change.
+The latest release is [v1.0.0](docs/releases/v1.0.0.md). The configuration, report, run
+directory and adapter contract are stable `v1` contracts: fields are added within a major
+version, never removed or repurposed.
 
 - **Evidence so far:** paired vulnerable and secure fixtures in the evaluation harness, two
   reference applications assessed in a weekly CI workflow, and a measurement against
@@ -474,9 +481,13 @@ Sulayi is pre-1.0; the latest release is [v0.4.0](docs/releases/v0.4.0.md). Outp
   general false-positive rate. Detection depends on the surface Sulayi is given — every
   reachable planted defect was confirmed from crAPI's specification, while most of Juice
   Shop's were out of reach of a browser recording.
-- **Platforms:** CI builds and tests on Linux, macOS and Windows.
-- **Next:** the MVP phases are complete; what follows is in the roadmap's "Later", planned
-  from the measurement's results. Optional AI assistance will never be required.
+- **Platforms:** CI builds and tests on Linux, macOS and Windows. External engines need
+  Docker or Podman. Their isolation has been shown live on Docker Desktop for macOS;
+  Podman has not been run live. On any runtime, every run checks the isolation before an
+  engine joins the gateway and stops if it does not hold
+  ([docs/engines](docs/engines/README.md)). Nothing else in Sulayi needs a container runtime.
+- **Maintenance:** how engine versions, databases and dependencies are kept current is in
+  [docs/maintenance.md](docs/maintenance.md). Optional AI assistance will never be required.
 
 Known limits today: injection is tested in GET query and path parameters only, never in
 request bodies; cross-role comparison uses GET only; there is no tenancy testing, SSRF,

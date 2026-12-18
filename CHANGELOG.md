@@ -2,12 +2,59 @@
 
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses
-[semantic versioning](https://semver.org/) — with the caveat that, before 1.0, output
-schemas may change between minor versions. Each schema carries its own version string so a
+[semantic versioning](https://semver.org/). Before 1.0, output schemas changed between minor
+versions; from 1.0 they are stable `v1` contracts. Each carries its own version string so a
 consumer can detect a change rather than misparse.
 
 A version's section is written when that version is released; see
 [Releasing](CONTRIBUTING.md#releasing).
+
+## [1.0.0] - 2026-12-18
+
+The stable release: the contracts are `v1`, and two safety defects are fixed. Release notes
+written for users are in [docs/releases/v1.0.0.md](docs/releases/v1.0.0.md).
+
+### Changed
+
+- **Every contract is a stable `v1`:** configuration `sulayi/v1`, report `sulayi.report/v1`,
+  run directory `sulayi.run/v1`, evidence `sulayi.evidence/v1`, adapter contract
+  `sulayi.adapter/v1`. Their shape and meaning are those of v0.4.0. Within a major version
+  fields are added, never removed or repurposed.
+- **The v0.4.0 versions are still read:** a `sulayi/v1alpha2` configuration, a
+  `sulayi.report/v1alpha5` baseline and a `sulayi.adapter/v1alpha1` adapter document work
+  unchanged.
+
+### Fixed
+
+- **An expired session no longer reads as a role boundary that held.** When a test
+  account's credential turned out to have expired mid-run, the cross-role rows that relied on
+  it stayed `executed`, so a refusal caused by the expired session counted as an enforced
+  boundary and could make `sulayi verify` report a cross-role finding as fixed. Those rows
+  are now withdrawn as `blocked` (`authentication_failed`), like cross-owner rows already were,
+  and a cross-role finding on a route addressed through a fixture is demoted to suspected.
+- **The README's command, flag and status tables** list `sulayi engines` and `--baseline`,
+  say that a policy failure outranks a stopped run in the exit code, and state the browser's
+  Juice Shop measurement.
+
+### Security
+
+- **Another spelling of an operation listed in `stateChangingOperations` is refused like
+  the operation itself.** A listed `GET` also covers its `HEAD`; the path is compared decoded
+  and case-insensitively; a parameter may fill part of a segment (`/export/{id}.csv`, which
+  matched nothing before); and once any operation is listed, a path with a dot segment, an
+  encoded character that survives decoding, or a `;` parameter is treated as state-changing.
+  Before, a
+  page in the browser or an engine through the gateway could send `HEAD /logout`,
+  `GET /Logout` or `GET /x/../logout` under `safe` against a listed `GET /logout`.
+- **A rules or template checkout's `.git/HEAD` is read only inside its `.git` directory**,
+  regular files only, so a third-party checkout cannot put another file's first bytes into a
+  report's provenance.
+
+### Added
+
+- [docs/maintenance.md](docs/maintenance.md): how engine versions, databases and
+  dependencies are kept current after 1.0, and how an engine is added. Dependabot keeps Go
+  modules and the SHA-pinned Actions current.
 
 ## [0.4.0] - 2026-12-16
 
@@ -149,6 +196,7 @@ in [docs/releases/v0.2.0.md](docs/releases/v0.2.0.md).
   [release notes](docs/releases/v0.1.0.md). The development history that led to it is in
   [docs/history.md](docs/history.md).
 
+[1.0.0]: https://github.com/jaylordibe/sulayi/compare/v0.4.0...v1.0.0
 [0.4.0]: https://github.com/jaylordibe/sulayi/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jaylordibe/sulayi/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/jaylordibe/sulayi/compare/v0.2.0...v0.2.1
