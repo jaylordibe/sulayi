@@ -7,7 +7,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # Every action is pinned to a full commit SHA, with its release as a
+  # trailing comment. Each round of new releases is one grouped pull request,
+  # so CI runs and you review once rather than once per action.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"

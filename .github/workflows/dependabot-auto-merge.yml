@@ -1,0 +1,50 @@
+name: Dependabot auto-merge
+
+# Approves Dependabot's routine pull requests and turns on auto-merge, so they
+# land once every check the `main` ruleset requires has passed. The ruleset's
+# required checks are the gate: this never merges anything directly.
+#
+# Routine means below a semver-major bump. A major bump — a new major of an
+# action or a module — gets neither the approval nor auto-merge and waits for a
+# human, as does any pull request Dependabot did not open.
+#
+# A merge reaches no user by itself: Sulayi is installed from a tag, so a
+# security update ships only with a patch release (CONTRIBUTING.md, Releasing).
+#
+# `pull_request`, not `pull_request_target`: nothing here checks out or runs the
+# pull request's code, and Dependabot's runs get only the permissions below.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    name: approve and auto-merge routine updates
+    # The pull request's author, not github.actor: a human re-running this job
+    # on a Dependabot pull request must not be what qualifies it.
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: read the update's metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # For a grouped pull request, update-type is the highest bump in the
+      # group, so one major update holds back the whole group.
+      - name: approve and enable auto-merge
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh pr review --approve "$PR_URL"
+          gh pr merge --auto --merge "$PR_URL"
