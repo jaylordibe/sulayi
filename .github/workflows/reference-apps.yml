@@ -103,7 +103,7 @@ jobs:
             $(ls -d "$RUNNER_TEMP"/login-run/runs/*/ | sort) | tee "$RUNNER_TEMP/login-run/measurement.md"
           cat "$RUNNER_TEMP/login-run/measurement.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # The false-positive control for the MVP measurement (ADR-0025).
         if: always()
         with:
@@ -234,7 +234,7 @@ jobs:
             $(ls -d "$RUNNER_TEMP"/login-run/runs/*/ | sort) | tee "$RUNNER_TEMP/login-run/measurement.md"
           cat "$RUNNER_TEMP/login-run/measurement.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # The false-positive control for the MVP measurement (ADR-0025).
         if: always()
         with:
