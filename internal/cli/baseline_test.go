@@ -55,6 +55,14 @@ func TestABaselineFindingDoesNotFailTheRunAndANewOneDoes(t *testing.T) {
 	}
 }
 
+// A v0.4.0 report has the same finding ids as a 1.0 one, so it is a baseline.
+func TestAV040ReportIsABaseline(t *testing.T) {
+	if _, err := loadBaseline(writeBaseline(t, `{"schemaVersion":"`+report.AlphaSchemaVersion+
+		`","run":{"id":"20261201T000000Z-0000abcd","target":"http://app.test"},"findings":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A baseline that is not a report of this version is refused rather than
 // treated as empty, which would make every finding new.
 func TestABaselineThatCannotBeComparedIsRefused(t *testing.T) {

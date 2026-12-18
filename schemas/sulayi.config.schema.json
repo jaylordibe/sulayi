@@ -11,8 +11,8 @@
   "properties": {
     "apiVersion": {
       "type": "string",
-      "const": "sulayi/v1alpha2",
-      "description": "Configuration contract version. Required from the first release so that adding it later cannot invalidate existing files."
+      "enum": ["sulayi/v1", "sulayi/v1alpha2"],
+      "description": "Configuration contract version. sulayi/v1alpha2 has the same shape and meaning as v1 and is still read. Required from the first release so that adding it later cannot invalidate existing files."
     },
     "target": {
       "type": "object",

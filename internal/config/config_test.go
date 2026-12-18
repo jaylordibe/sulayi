@@ -616,6 +616,17 @@ func TestTheDocumentedEnginesBlockIsValid(t *testing.T) {
 	}
 }
 
+// 1.0 made v1alpha2 stable without changing it, so a v0.4.0 file is read as v1.
+func TestTheV1alpha2ConfigIsReadAsV1(t *testing.T) {
+	cfg, err := parse(t, "apiVersion: sulayi/v1alpha2\ntarget:\n  baseURL: http://localhost:3000\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIVersion != CurrentAPIVersion {
+		t.Errorf("apiVersion = %q, want %q", cfg.APIVersion, CurrentAPIVersion)
+	}
+}
+
 // A file written for the previous version means something different now, so it
 // is refused with what changed rather than read.
 func TestThePreviousConfigVersionIsRefusedWithWhatChanged(t *testing.T) {
@@ -623,7 +634,7 @@ func TestThePreviousConfigVersionIsRefusedWithWhatChanged(t *testing.T) {
 	if err == nil {
 		t.Fatal("a v1alpha1 configuration was accepted")
 	}
-	for _, want := range []string{"sulayi/v1alpha2", "enabled: false", "sulayi engines install"} {
+	for _, want := range []string{CurrentAPIVersion, "enabled: false", "sulayi engines install"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not say %q: %v", want, err)
 		}

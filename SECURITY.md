@@ -35,14 +35,15 @@ tool can cause.
 
 ## Supported versions
 
-Pre-1.0, only the latest release is supported. Output schemas
-(`sulayi.report/v1alpha5`, `sulayi.run/v1alpha2`, `sulayi/v1alpha2`) may change between
-minor versions; each is versioned so a consumer can detect the change rather than misparse.
+Only the latest release is supported. From 1.0 the contracts are stable: the
+configuration (`sulayi/v1`), the report (`sulayi.report/v1`), the run directory
+(`sulayi.run/v1`) and the adapter contract (`sulayi.adapter/v1`) gain fields within a major
+version but never lose or repurpose one, and a change that would breaks the version string.
 
 ## Using Sulayi safely
 
 - Assess only what you own or are **explicitly authorized in writing** to test.
-- Prefer disposable environments for anything beyond the `verification` profile.
+- Prefer disposable environments for anything beyond the `safe` profile.
 - `.sulayi/` contains captured HTTP evidence. Redaction runs at capture time, but it is a
   mitigation and not a guarantee. Do not commit it; the shipped `.gitignore` excludes it.
 - Treat a report as sensitive: it describes weaknesses in a real system.

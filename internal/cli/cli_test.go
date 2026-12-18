@@ -295,7 +295,7 @@ func TestInitWritesConfigAndRefusesOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sulayi.yaml not written: %v", err)
 	}
-	if !strings.Contains(string(data), "apiVersion: sulayi/v1alpha2") {
+	if !strings.Contains(string(data), "apiVersion: "+config.CurrentAPIVersion) {
 		t.Error("generated config has no apiVersion")
 	}
 	// Only assert the mode where the platform enforces one; see

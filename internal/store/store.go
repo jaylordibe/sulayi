@@ -37,7 +37,7 @@ const (
 
 // FormatVersion identifies the on-disk layout. A newer major version is refused
 // rather than misread.
-const FormatVersion = "sulayi.run/v1alpha2"
+const FormatVersion = "sulayi.run/v1"
 
 // Run is one assessment's directory.
 type Run struct {
@@ -193,7 +193,7 @@ func (r *Run) WriteFile(name string, data []byte) error {
 // idempotent, which makes concurrent stores of the same digest safe.
 func (r *Run) PutEvidence(ex model.Exchange) (string, error) {
 	payload, err := json.MarshalIndent(exchangeDoc{
-		SchemaVersion: "sulayi.evidence/v1alpha1",
+		SchemaVersion: "sulayi.evidence/v1",
 		Request: requestDoc{
 			Method:        ex.Request.Method,
 			URL:           ex.Request.URL,

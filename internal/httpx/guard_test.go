@@ -106,6 +106,40 @@ func TestConfiguredStateChangingTemplateMatchesConcretePaths(t *testing.T) {
 	f.expectSent(t, "GET", "/orders/7", "")
 }
 
+// Another spelling of a named state-changing operation is the same operation
+// to most servers: its HEAD, another case, an encoded letter, a dot segment, a
+// matrix parameter or a doubled slash. Each is refused, in safe and standard.
+func TestOtherSpellingsOfANamedStateChangingOperationAreRefused(t *testing.T) {
+	for _, profile := range []model.Profile{model.ProfileSafe, model.ProfileStandard} {
+		t.Run(string(profile), func(t *testing.T) {
+			f := newGuardFixture(t, mustGuard(t, profile, "GET /logout", "GET /orders/{id}/cancel",
+				"GET /export/{id}.csv"))
+			for _, c := range []struct{ method, path string }{
+				{"HEAD", "/logout"},
+				{"GET", "/Logout"},
+				{"GET", "/%6cogout"},
+				{"GET", "/x/../logout"},
+				{"GET", "/./logout"},
+				{"GET", "/logout;jsessionid=1"},
+				{"GET", "//logout"},
+				{"GET", "/orders/7/./cancel"},
+				{"GET", "/orders/7/CANCEL"},
+				{"GET", "/export/5.csv"},
+				{"GET", "/logout%2520"},
+				{"GET", "/%252e/logout"},
+				{"GET", "/logout%20"},
+				{"GET", "/logout%00"},
+				{"GET", "/%C5%BFession"},
+			} {
+				f.expectRefused(t, c.method, c.path, "")
+			}
+			f.expectSent(t, "GET", "/orders/7", "")
+			f.expectSent(t, "HEAD", "/orders/7", "")
+			f.expectSent(t, "GET", "/export/5.json", "")
+		})
+	}
+}
+
 // standard sends only the exact registered fixture request. Every way of
 // reaching a different record, a different query or a different field is
 // refused before anything is sent.

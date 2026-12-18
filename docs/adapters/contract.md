@@ -12,7 +12,7 @@ and `schemas/sulayi.adapter.schema.json` validates it.
 
 ```json
 {
-  "contractVersion": "sulayi.adapter/v1alpha1",
+  "contractVersion": "sulayi.adapter/v1",
   "adapter": {
     "name": "laravel",
     "version": "0.1.0",

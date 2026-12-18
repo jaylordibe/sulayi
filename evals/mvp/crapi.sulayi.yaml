@@ -10,7 +10,7 @@
 # Adam's seeded car; __ADAM_ORDER_ID__ is replaced by the measurement workflow
 # with the id of Adam's seeded order, read from Adam's own order list, which is
 # how an operator would learn it.
-apiVersion: sulayi/v1alpha2
+apiVersion: sulayi/v1
 target:
   baseURL: http://127.0.0.1:8888
 discovery:

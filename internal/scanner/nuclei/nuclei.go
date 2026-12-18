@@ -227,7 +227,7 @@ func severities(s scanner.Settings) []string {
 // templates executed" are different claims whenever any of them is unsigned.
 func describeTemplates(dir string, c corpus, allowUnsigned bool) string {
 	desc := "operator-supplied directory " + dir
-	if head, err := gitHead(dir); err == nil && head != "" {
+	if head, err := scanner.GitHead(dir); err == nil && head != "" {
 		desc += " at commit " + head
 	} else {
 		desc += " (not a git checkout, so the corpus is not pinned and a later run may " +
@@ -250,25 +250,6 @@ func describeSignatures(c corpus, allowUnsigned bool) string {
 	default:
 		return fmt.Sprintf("; %d signed templates", c.signed)
 	}
-}
-
-func gitHead(dir string) (string, error) {
-	head, err := os.ReadFile(filepath.Join(dir, ".git", "HEAD"))
-	if err != nil {
-		return "", err
-	}
-	line := strings.TrimSpace(string(head))
-	if ref, ok := strings.CutPrefix(line, "ref: "); ok {
-		b, err := os.ReadFile(filepath.Join(dir, ".git", filepath.FromSlash(ref)))
-		if err != nil {
-			return "", err
-		}
-		line = strings.TrimSpace(string(b))
-	}
-	if len(line) < 7 {
-		return "", errors.New("no commit")
-	}
-	return line[:7], nil
 }
 
 // corpus is what a template directory holds.

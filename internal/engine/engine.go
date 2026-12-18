@@ -966,9 +966,12 @@ func identityCoverage(statuses []identity.Status) []model.CoverageEntry {
 //     corroboration is withdrawn.
 //
 // The one thing that must never happen is the reverse: an expired credential
-// making an operation look protected. That cannot arise here because a finding
-// is only ever raised by an anonymous success, never by an authenticated
-// failure.
+// making an operation look protected. For an anonymous-access check that
+// cannot arise, because its finding is raised only by an anonymous success.
+// Cross-owner and cross-role work is different: there the refused request is
+// the authenticated one, so an expired attacker session reads as a boundary
+// that held. Those rows are withdrawn the same way, which is why every
+// dimension that records a control is covered below.
 func invalidateExpiredControls(res *Result, uses []controlUse, statuses []identity.Status) {
 	byID := make(map[string]identity.Status, len(statuses))
 	for _, st := range statuses {
@@ -1009,7 +1012,7 @@ func invalidateExpiredControls(res *Result, uses []controlUse, statuses []identi
 
 	for i := range res.Coverage {
 		e := &res.Coverage[i]
-		if e.Dimension != DimensionOperation && e.Dimension != DimensionOwnership {
+		if e.Dimension != DimensionOperation && e.Dimension != DimensionOwnership && e.Dimension != DimensionRole {
 			continue
 		}
 		h, ok := affected[key{e.Subject, e.CheckID, e.ResourceID}]

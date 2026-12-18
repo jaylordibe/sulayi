@@ -86,6 +86,8 @@ func Parse(r io.Reader) (Result, error) {
 			"may give an existing field a different meaning",
 			sanitize(doc.ContractVersion, 64), strings.Join(SupportedContractVersions, ", "))
 	}
+	// Every supported version means what v1 means.
+	doc.ContractVersion = ContractVersion
 
 	if err := validateAdapterInfo(doc.Adapter); err != nil {
 		return Result{}, err

@@ -12,10 +12,11 @@ the threats it answers are T-29 in the [threat model](../security/threat-model.m
 ## How an engine runs
 
 - **Only as a container pinned by digest**, on Docker or Podman. There is no setting for
-  a binary on your machine. The image and every artefact an engine needs (Nuclei's
-  template corpus, Trivy's database, opengrep's binary) come from Sulayi's built-in
-  registry, `internal/engines/registry.json`, and are verified against the checksum or
-  signature recorded there.
+  a binary on your machine. The image and the artefacts an engine needs (Nuclei's
+  template corpus, opengrep's binary) come from Sulayi's built-in registry,
+  `internal/engines/registry.json`, and are verified against the checksum or signature
+  recorded there. Trivy's database, which changes daily, is the one exception: see
+  [Trivy and Gitleaks](#trivy-and-gitleaks).
 - **With no network of its own** (`--network none`), a read-only root filesystem, a
   non-root user, and memory, CPU, process and time limits. It never receives your
   credentials, your environment or a registry login.
@@ -149,8 +150,11 @@ its JUnit report lists, never from the failure text. Its results claim no weakne
 
 ## Trivy and Gitleaks
 
-Both read `engines.sourceRoot` with no network. Trivy uses the database the registry pins,
-downloaded and verified at install time, and never updates it during a run; it does not
+Both read `engines.sourceRoot` with no network. Trivy's vulnerability database changes
+daily, so the registry pins where it comes from (`ghcr.io/aquasecurity/trivy-db:2`) and its
+format, not its content: `sulayi engines install` fetches the current one over TLS, checks
+it against the manifest fetched in the same session, and records that manifest's digest; a
+run uses the recorded database and never updates it; it does not
 assess Java archives without a Java database. Gitleaks is asked to redact, and the
 matched text is never read: an observation names the rule, file, line and commit.
 
@@ -168,6 +172,16 @@ engines:
 fetches over the network and, for Semgrep, enables telemetry. opengrep and Semgrep do
 not share a command line, and Sulayi builds each one's own. Matched source lines are not
 imported, because secrets live in source. A source observation is not runtime proof.
+
+## Platforms
+
+Every engine, the target-facing ones through the gateway, has been run live on Docker
+Desktop for macOS (arm64) against its pinned image. The isolation test
+(`gateway.TestLiveIsolation`) has passed there and can be run on Linux Docker by the manual
+`live container isolation` job in CI. Podman is supported through the same CLI flags but has
+not been run live. Whatever the runtime, a run checks before any engine joins the gateway
+that a container in the gateway's namespace can reach nothing but Sulayi, and stops the
+engines that need it if that does not hold.
 
 ## When something goes wrong
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/jaylordibe/sulayi/schemas/sulayi.adapter.schema.json",
-  "title": "Sulayi adapter contract (sulayi.adapter/v1alpha1)",
+  "title": "Sulayi adapter contract (sulayi.adapter/v1)",
   "description": "The document a framework adapter writes to stdout. The Go core is the runtime authority and validates more than this schema can express \u2014 duplicate and contradictory facts, path safety, string sanitisation and size budgets. This schema exists so an adapter author in any language can validate output without reading Go, and a conformance test asserts the two agree.",
   "type": "object",
   "additionalProperties": false,
@@ -12,8 +12,8 @@
   ],
   "properties": {
     "contractVersion": {
-      "const": "sulayi.adapter/v1alpha1",
-      "description": "The contract version, not the adapter's version. A version this build does not know is refused rather than interpreted, because a later contract may give an existing field a different meaning."
+      "enum": ["sulayi.adapter/v1", "sulayi.adapter/v1alpha1"],
+      "description": "The contract version, not the adapter's version. sulayi.adapter/v1alpha1 has the same shape and meaning as v1 and is still read. A version this build does not know is refused rather than interpreted, because a later contract may give an existing field a different meaning."
     },
     "adapter": {
       "type": "object",

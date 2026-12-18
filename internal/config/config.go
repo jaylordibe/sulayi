@@ -49,12 +49,17 @@ var engineSeverityPattern = regexp.MustCompile(`^[a-z]{1,16}$`)
 // MaxConfigBytes bounds a configuration file.
 const MaxConfigBytes = 1 << 20 // 1 MiB
 
-// CurrentAPIVersion is the only configuration version this build understands.
+// CurrentAPIVersion is the configuration version this build writes.
 //
 // It is required from day one. Adding a version field later, after strict
 // decoding has already rejected unknown fields, would make every existing
 // configuration invalid.
-const CurrentAPIVersion = "sulayi/v1alpha2"
+const CurrentAPIVersion = "sulayi/v1"
+
+// alphaAPIVersion is the version v0.4.0 wrote. Its shape and meaning are
+// exactly v1's (1.0 made the contract stable without changing it), so it is
+// read as v1 rather than refused.
+const alphaAPIVersion = "sulayi/v1alpha2"
 
 // previousAPIVersion is the version before engines ran in containers
 // (ADR-0030). It is refused with a migration message rather than read, because
@@ -679,7 +684,7 @@ func Parse(r io.Reader, name string) (Config, error) {
 func (c *Config) Validate() error {
 	var problems []string
 
-	if c.APIVersion == "" {
+	if c.APIVersion == "" || c.APIVersion == alphaAPIVersion {
 		c.APIVersion = CurrentAPIVersion
 	}
 	if c.APIVersion == legacyAPIVersion {

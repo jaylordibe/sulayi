@@ -1,0 +1,13 @@
+# Go modules and the SHA-pinned GitHub Actions. Engine images, the template
+# corpus and the opengrep binary are pinned in internal/engines/registry.json
+# and updated by hand; see docs/maintenance.md.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

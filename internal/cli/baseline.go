@@ -59,7 +59,7 @@ func loadBaseline(path string) (*baselineSet, error) {
 	}
 	// A finding's id is stable from one report version to the next only where
 	// the id scheme did not change, which the version says.
-	if doc.SchemaVersion != report.SchemaVersion {
+	if doc.SchemaVersion != report.SchemaVersion && doc.SchemaVersion != report.AlphaSchemaVersion {
 		return nil, fmt.Errorf("the baseline %s is a %s report and this run writes %s; finding ids are "+
 			"compared only between reports of the same version", path, doc.SchemaVersion, report.SchemaVersion)
 	}

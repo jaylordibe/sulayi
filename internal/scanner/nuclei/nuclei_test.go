@@ -291,7 +291,7 @@ func TestTemplateProvenanceRecordsAPinWhenThereIsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(gitDir, "refs", "heads", "main"),
-		[]byte("abcdef1234567890\n"), 0o600); err != nil {
+		[]byte("abcdef1234567890abcdef1234567890abcdef12\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got := describeTemplates(dir, c, false)

@@ -427,6 +427,18 @@ The framework sends requests that change data, and its default profile does.
 operator lists it. An application whose `GET` endpoints mutate data is protected
 only as far as `stateChangingOperations` names them; nothing infers it.
 
+A request that is another spelling of a listed operation is the same operation to most
+servers, so the client treats it as one: a listed `GET` also covers its `HEAD`; the path is
+compared decoded and case-insensitively, with repeated slashes collapsed, and a parameter may
+fill part of a segment (`/export/{id}.csv`); and once any operation is listed, a path with a
+dot segment, an encoded dot, slash or backslash, a `;` parameter, or — after decoding — a
+`%`, whitespace, a control or a non-ASCII character is treated as state-changing rather than
+compared. This matters for requests Sulayi does not compose itself — a page in the browser,
+an engine through the gateway. The cost is that, with operations listed, the crawler and the
+browser skip such paths (a `;jsessionid` URL, for one). A framework that maps a suffix such
+as `/logout.json` onto `/logout` is not covered: list that spelling too.
+**TESTED** (`httpx.TestOtherSpellingsOfANamedStateChangingOperationAreRefused`).
+
 ### T-13 Concurrent assessments interfere
 
 **Controls.** Each run owns a directory keyed by a time-ordered id with a random suffix,

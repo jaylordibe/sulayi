@@ -35,6 +35,14 @@ func mustParse(t *testing.T, s string) Result {
 	return res
 }
 
+// The v1 contract is v1alpha1 made stable; both are read, as v1.
+func TestTheV1ContractIsAccepted(t *testing.T) {
+	res := mustParse(t, strings.Replace(minimalValid, "v1alpha1", "v1", 1))
+	if res.Document.ContractVersion != ContractVersion {
+		t.Errorf("contract version = %q", res.Document.ContractVersion)
+	}
+}
+
 func TestMinimalValidDocumentIsAccepted(t *testing.T) {
 	res := mustParse(t, minimalValid)
 	if res.Document.ContractVersion != ContractVersion {

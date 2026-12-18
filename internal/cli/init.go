@@ -16,7 +16,7 @@ const exampleConfig = `# sulayi.yaml — Sulayi assessment configuration
 #
 # Sulayi assesses applications you own or are explicitly
 # authorized to test.
-apiVersion: sulayi/v1alpha2
+apiVersion: sulayi/v1
 
 target:
   # The application under assessment. Its origin is always in scope.

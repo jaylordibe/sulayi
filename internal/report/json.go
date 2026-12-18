@@ -29,7 +29,11 @@ import (
 // Consumers must treat an unrecognised blocked cause, outcome or finding state
 // as blocked rather than as success. Within a major version, fields are added
 // but never removed or repurposed.
-const SchemaVersion = "sulayi.report/v1alpha5"
+const SchemaVersion = "sulayi.report/v1"
+
+// AlphaSchemaVersion is the report version v0.4.0 wrote. Its shape and finding
+// ids are exactly v1's, so a v0.4.0 report is a usable baseline.
+const AlphaSchemaVersion = "sulayi.report/v1alpha5"
 
 // Document is the JSON report.
 type Document struct {

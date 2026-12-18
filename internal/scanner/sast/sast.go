@@ -240,35 +240,15 @@ func isLocalPath(v string) bool {
 // directory is a git checkout.
 func describeRules(path string) string {
 	desc := "operator-supplied rules at " + path
-	if head, err := gitHead(path); err == nil && head != "" {
-		return desc + " at commit " + head
-	}
-	return desc + " (not a git checkout, so the rule set is not pinned and a later run may use " +
-		"different rules)"
-}
-
-// gitHead reads a checkout's current commit without running git.
-func gitHead(path string) (string, error) {
 	dir := path
 	if info, err := os.Stat(path); err == nil && !info.IsDir() {
 		dir = filepath.Dir(path)
 	}
-	head, err := os.ReadFile(filepath.Join(dir, ".git", "HEAD"))
-	if err != nil {
-		return "", err
+	if head, err := scanner.GitHead(dir); err == nil && head != "" {
+		return desc + " at commit " + head
 	}
-	line := strings.TrimSpace(string(head))
-	if ref, ok := strings.CutPrefix(line, "ref: "); ok {
-		b, err := os.ReadFile(filepath.Join(dir, ".git", filepath.FromSlash(ref)))
-		if err != nil {
-			return "", err
-		}
-		line = strings.TrimSpace(string(b))
-	}
-	if len(line) < 7 {
-		return "", errors.New("no commit")
-	}
-	return line[:7], nil
+	return desc + " (not a git checkout, so the rule set is not pinned and a later run may use " +
+		"different rules)"
 }
 
 // output is the subset of the Semgrep/opengrep JSON document this reads.

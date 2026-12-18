@@ -97,9 +97,11 @@ than opening a pull request that reveals it.
 
 ## Releasing
 
-Before 1.0, a release that adds a feature is a minor version and one that only fixes is a
-patch. A release is one commit, `docs: prepare vX.Y.Z`, with an annotated tag on it, so the
-tagged source carries its own changelog entry and release notes.
+A release that adds a feature is a minor version and one that only fixes is a patch. A change
+that would break a `v1` contract (configuration, report, run directory, adapter contract) or a
+documented command needs a new major version, and is avoided. A release is one commit,
+`docs: prepare vX.Y.Z`, with an annotated tag on it, so the tagged source carries its own
+changelog entry and release notes.
 
 There is no `Unreleased` section: a change gets its changelog entry when the release that
 ships it is prepared, not when it is committed.

@@ -272,6 +272,40 @@ func TestProbeIdentitiesHandlesNilAndCancellation(t *testing.T) {
 	probeIdentities(ctx, nil)
 }
 
+// A cross-role row records "the role boundary held" when the lower role's
+// request is refused. If that identity's session had already expired, the
+// refusal was an authentication failure, and the row must not stand as an
+// enforced boundary.
+func TestAnExpiredSessionDoesNotReadAsARoleBoundaryThatHeld(t *testing.T) {
+	bad := identity.Status{
+		ID: "user", Usable: true, Monitored: true,
+		Liveness: identity.LivenessBad, LastGood: time.Unix(1000, 0), FirstBad: time.Unix(2000, 0),
+	}
+	res := &Result{Coverage: []model.CoverageEntry{
+		{Dimension: DimensionRole, Subject: "GET /admin", CheckID: "cross-role", IdentityID: "user",
+			Disposition: model.DispositionExecuted, Detail: "the role boundary held"},
+	}}
+	invalidateExpiredControls(res, []controlUse{
+		{subject: "GET /admin", checkID: "cross-role", identityID: "user", at: time.Unix(1500, 0)},
+	}, []identity.Status{bad})
+
+	if e := res.Coverage[0]; e.Disposition != model.DispositionBlocked || e.Cause != model.CauseAuthenticationFailed {
+		t.Fatalf("role row = %s/%s, want blocked/authentication_failed", e.Disposition, e.Cause)
+	}
+
+	// A route addressed through a fixture keys its control by the fixture, and
+	// so must its finding: a confirmed cross-role read corroborated by an
+	// expired session is demoted.
+	res = &Result{Findings: []model.Finding{{OperationID: "GET /admin/{id}", CheckID: "cross-role",
+		ResourceID: "fx", State: model.StateConfirmed, Confidence: model.ConfidenceHigh}}}
+	invalidateExpiredControls(res, []controlUse{
+		{subject: "GET /admin/{id}", checkID: "cross-role", identityID: "user", at: time.Unix(1500, 0), resourceID: "fx"},
+	}, []identity.Status{bad})
+	if res.Findings[0].State != model.StateSuspected {
+		t.Errorf("finding = %s, want suspected", res.Findings[0].State)
+	}
+}
+
 // A login identity that signed in again has a closed window. Results whose
 // authenticated control ran inside it are withdrawn, because the session may
 // already have been dead; results after it was confirmed good again stand.

@@ -27,7 +27,7 @@ import (
 // It is the *contract* version, not the adapter's own version. An adapter may
 // ship any version it likes; what the core must agree with it about is the
 // meaning of the document.
-const ContractVersion = "sulayi.adapter/v1alpha1"
+const ContractVersion = "sulayi.adapter/v1"
 
 // contractPrefix is the family every supported version belongs to.
 const contractPrefix = "sulayi.adapter/"
@@ -255,7 +255,9 @@ type Document struct {
 }
 
 // SupportedContractVersions are the document versions this build understands.
-var SupportedContractVersions = []string{ContractVersion}
+// sulayi.adapter/v1alpha1 is read as v1: 1.0 made the contract stable without
+// changing its shape, so an adapter built before it keeps working.
+var SupportedContractVersions = []string{ContractVersion, "sulayi.adapter/v1alpha1"}
 
 // VersionSupport classifies a contract version string.
 type VersionSupport int

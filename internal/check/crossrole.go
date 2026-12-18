@@ -157,6 +157,7 @@ func (c CrossRole) judge(p ResourcePlan, allowedEx, probeEx model.Exchange, exch
 		CWE:         []string{"CWE-285"},
 		OWASP:       []string{"API5:2023 Broken Function Level Authorization"},
 		OperationID: p.Operation.ID,
+		ResourceID:  p.Fixture.ID,
 		IdentityID:  p.Attacker.ID(),
 		Expected: fmt.Sprintf("access.roles allows only other roles to call %s, so %s (role %q) should "+
 			"have been refused", p.Operation.ID, p.Attacker.ID(), p.Attacker.Role()),

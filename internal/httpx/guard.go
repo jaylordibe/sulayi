@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -258,12 +259,97 @@ func (g *Guard) StateChanging(method, rawURL string) bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if len(g.rules) == 0 {
+		return false
+	}
+	path, ok := ruleComparablePath(u)
+	if !ok {
+		// A spelling a server may route to a named operation, but that
+		// cannot be compared with its rule, is treated as that operation.
+		return true
+	}
 	for _, r := range g.rules {
-		if r.method == method && model.PathMatchesTemplate(r.template, u.EscapedPath()) {
+		// HEAD is answered by the GET handler in most frameworks, so a rule
+		// naming a GET also names its HEAD.
+		if (r.method == method || (r.method == http.MethodGet && method == http.MethodHead)) &&
+			ruleMatches(strings.ToLower(r.template), path) {
 			return true
 		}
 	}
 	return false
+}
+
+// ruleComparablePath returns the URL's path as an operator-named rule is
+// compared with it: decoded, lower-cased (several frameworks route paths
+// case-insensitively) and with repeated slashes collapsed. It reports false
+// for a path a server may normalise onto another route — a dot segment, an
+// encoded separator or dot, or a ";" matrix parameter — so that the caller
+// fails closed rather than letting another spelling of a named operation pass.
+func ruleComparablePath(u *url.URL) (string, bool) {
+	var segs []string
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		if seg == "" {
+			continue
+		}
+		l := strings.ToLower(seg)
+		if l == "." || l == ".." || strings.Contains(l, "%2e") || strings.Contains(l, "%2f") ||
+			strings.Contains(l, "%5c") || strings.ContainsAny(l, ";\\") {
+			return "", false
+		}
+		d, err := url.PathUnescape(seg)
+		if err != nil {
+			return "", false
+		}
+		// What is left after one decoding — a "%" a server that decodes twice
+		// would act on, whitespace, a control or non-ASCII character a server
+		// may trim, drop or fold — cannot be compared, so it fails closed.
+		for _, c := range d {
+			if c == '%' || c <= ' ' || c >= 0x7f {
+				return "", false
+			}
+		}
+		segs = append(segs, strings.ToLower(d))
+	}
+	return "/" + strings.Join(segs, "/"), true
+}
+
+// ruleMatches reports whether a comparable path fits a rule's template. A
+// parameter may fill a whole segment ("/orders/{id}") or part of one
+// ("/export/{id}.csv"), where it matches one or more characters other than
+// "/".
+func ruleMatches(template, path string) bool {
+	t := strings.Split(strings.Trim(template, "/"), "/")
+	p := strings.Split(strings.Trim(path, "/"), "/")
+	if len(t) != len(p) {
+		return false
+	}
+	for i, seg := range t {
+		if !strings.Contains(seg, "{") {
+			if seg != p[i] {
+				return false
+			}
+			continue
+		}
+		var re strings.Builder
+		re.WriteString("^")
+		for rest := seg; rest != ""; {
+			open := strings.IndexByte(rest, '{')
+			end := strings.IndexByte(rest, '}')
+			if open < 0 || end < open {
+				re.WriteString(regexp.QuoteMeta(rest))
+				break
+			}
+			re.WriteString(regexp.QuoteMeta(rest[:open]))
+			re.WriteString("[^/]+")
+			rest = rest[end+1:]
+		}
+		re.WriteString("$")
+		ok, err := regexp.MatchString(re.String(), p[i])
+		if err != nil || !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // check decides whether a request may be sent. A nil guard behaves as the
