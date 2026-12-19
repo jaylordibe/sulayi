@@ -40,12 +40,15 @@ request it sends.
 - [Results and verification](#results-and-verification)
 - [Status](#status)
 - [Documentation](#documentation)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
 
 ---
 
 ## Quick start
 
-**Requirements:** Go 1.27.5 or newer, and a running application. An OpenAPI document
+**Requirements:** Go at the version in [go.mod](go.mod) or newer, and a running application. An OpenAPI document
 helps but is not required. Docker or Podman is needed only for the optional
 [external engines](docs/engines/README.md).
 
@@ -169,8 +172,8 @@ compare against. [Add identities](#identities) and the same defect can be confir
 ```bash
 sulayi attack <url>        # assess an application
 sulayi report              # print a run's findings with their refs
-sulayi verify <finding>    # re-run one finding's check to see whether it is fixed
-sulayi engines             # list, install, verify, update and roll back external engines
+sulayi verify <finding> [url]  # re-run one finding's check (--run <id> picks the run)
+sulayi engines             # list, status, install, update and use (roll back) external engines
 sulayi init                # write a commented sulayi.yaml
 sulayi doctor              # what is installed, configured and blocked; changes nothing
 sulayi version             # version, Go toolchain and platform
